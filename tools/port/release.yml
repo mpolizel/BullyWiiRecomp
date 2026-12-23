@@ -1,0 +1,107 @@
+# Builds this game's release files: the Windows zip and the Linux AppImage, each with one program
+# (the engine's `sb4`, built for this game with SB4_PORT and this commit's source inside it) and
+# recomplauncher.json. A tag vX.Y.Z makes a draft release with them, to be looked at and published
+# by hand; "Run workflow" builds them as the run's artifacts only.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PORT: "@ID@"
+  NAME: "@NAME@"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME}"; [[ "$VERSION" == v* ]] || VERSION="v0.0.0-trial"
+          git archive --format=zip -o "$RUNNER_TEMP/source.zip" HEAD
+          export SB4_SETUP_SOURCE="$RUNNER_TEMP/source.zip" SB4_PORT="$PORT"
+          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=$NAME"
+          cargo build --release --locked -p sb4 --features gui
+          mkdir -p "$RUNNER_TEMP/pack" out
+          cp target/release/sb4.exe "$RUNNER_TEMP/pack/$NAME.exe"
+          cp recomplauncher.json README.md LICENSE "$RUNNER_TEMP/pack/"
+          (cd "$RUNNER_TEMP/pack" && 7z a -tzip "$GITHUB_WORKSPACE/out/$NAME-$VERSION-Windows-x64.zip" . > /dev/null)
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/
+
+  linux:
+    runs-on: ubuntu-latest
+    # An older system, so that the program runs on older ones too.
+    container: ubuntu:22.04
+    steps:
+      - name: Tools
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential curl ca-certificates git pkg-config file squashfs-tools zip
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          . "$HOME/.cargo/env"
+          VERSION="${GITHUB_REF_NAME}"; [[ "$VERSION" == v* ]] || VERSION="v0.0.0-trial"
+          git archive --format=zip -o /tmp/source.zip HEAD
+          export SB4_SETUP_SOURCE=/tmp/source.zip SB4_PORT="$PORT"
+          export RUSTFLAGS="--remap-path-prefix=$HOME/.cargo=cargo --remap-path-prefix=$PWD=$NAME"
+          cargo build --release --locked -p sb4
+          strip target/release/sb4
+          # The AppImage: AppRun starts the program, recomplauncher.json at its top.
+          APPDIR=/tmp/AppDir
+          mkdir -p "$APPDIR/usr/bin"
+          cp target/release/sb4 "$APPDIR/usr/bin/$NAME"
+          cp recomplauncher.json "$APPDIR/"
+          printf '#!/bin/sh\nHERE="$(dirname "$(readlink -f "$0")")"\nexec "$HERE/usr/bin/%s" "$@"\n' "$NAME" > "$APPDIR/AppRun"
+          chmod +x "$APPDIR/AppRun"
+          printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\nIcon=%s\nCategories=Game;\nTerminal=true\n' "$NAME" "$NAME" "$NAME" > "$APPDIR/$NAME.desktop"
+          cp tools/port/recomp.png "$APPDIR/$NAME.png"
+          curl -sSLf -o /tmp/appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool
+          mkdir -p out
+          ARCH=x86_64 /tmp/appimagetool --appimage-extract-and-run "$APPDIR" "out/$NAME-$VERSION-Linux-x64.AppImage"
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: out/
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd out && sha256sum * > SHA256SUMS.txt
+          PRE=""; [[ "$GITHUB_REF_NAME" == *rc* ]] && PRE="--prerelease"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft $PRE --title "$NAME $GITHUB_REF_NAME" --notes "" *

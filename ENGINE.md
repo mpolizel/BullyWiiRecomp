@@ -1,0 +1,338 @@
+# The engine: running any Wii game's recompiled code
+
+Working name; the final one is still to be chosen. The goal: a new Wii (later GameCube) game
+starts with Vulkan, upscalers, HDR, any aspect ratio and frames between the game's own, and only
+what is particular to it is left to write.
+
+## Where it comes from
+
+This is a modified version of **FaceShip** (https://github.com/tangerineturtle1/Faceship),
+taken at commit `d23a46cfbbb4d3ef914ea7a10db58640c68ae667` with its whole history, and changed
+since 21 December 2026. FaceShip is GPL-3.0-or-later, and so is all of this. A program made with
+it is given out with its source under the same licence, with the authors' notices kept.
+
+| Part | From | Licence |
+|---|---|---|
+| Everything not named below | FaceShip and its contributors | GPL-3.0-or-later |
+| `crates/host/src/port.rs`, `os.rs`, `games/template` | new here (the rest of `crates/host` is FaceShip's `game/app/src/main.rs`, `ctl.rs` and `remote.rs`, moved and made general) | GPL-3.0-or-later |
+| `crates/input/src/wiimote/pair.rs` | ported from `runtime/wiipair.cpp` of SMG2WiiRecomp (https://github.com/mpolizel/SMG2WiiRecomp), Copyright (c) 2026 mpolizel | MIT |
+
+Each part taken from another project later gets a row here in the same change. Planned: from
+wiikit (https://github.com/vs-sr-dev/wiikit, MIT, Copyright (c) 2026 Samuele Voltan) the AX
+sound, modules loaded at run time, and the GameCube's differences.
+
+The crates keep FaceShip's `sb4-` names for now, so that its fixes can still be merged
+(`git fetch faceship`). They are renamed once the engine has its name.
+
+## How it is laid out
+
+- `crates/`: the engine. `crates/host` runs a game: command line, window, sound, saves, console.
+- `crates/host/src/port.rs`: the `Port` trait, all that the engine asks of a game. A game must give
+  five things (title, code, two OS addresses, commit); the rest has defaults that do nothing.
+- `game/`: Super Mario Galaxy 2, now a `Port` with its own hooks. It stays at this path because
+  the launcher and `sb4 build` look for it there.
+- `games/smg1/`: Super Mario Galaxy (RMGE01), the second game.
+- `games/template/`: a game with nothing of its own. Copy it to `games/<name>`, then:
+
+```
+sb4 extract <disc image> --any-game --out <extracted folder>
+sb4 recompile <extracted folder> --game games/<name>
+cd games/<name> && cargo build --release && cd ../..
+sb4 sdl --game games/<name>
+```
+
+The addresses a game's `game.cfg` and `src/main.rs` need are found by comparing its code with a
+game whose addresses are known (Galaxy 2's are in `game/sb4.cfg` and `game/app/src`):
+
+```
+python tools/find-like.py <known main.dol> <its code/> <new main.dol> <its code/> <function>... =<data>...
+```
+
+For each function it lists the new game's most alike ones; for `=<address>` of data (one reached
+from r2, r13 or `lis`), what the alike functions use in its place and how many of them agree.
+
+`code/` and `target/` are git-ignored: the code made from a disc is never published.
+
+## State
+
+Stage 1, 21 December 2026, on an RTX 5070 with Windows 11 and the North American disc:
+
+- Super Mario Galaxy 2 on the split engine against the unchanged FaceShip: 7 recorded frames of the
+  title drawn 6 times each, all 42 pictures the same to the pixel. Live, both go from the title to the file select
+  and the question about a new file. No level was played.
+- The same disc through the template, with only the OS addresses: it boots, then stops where
+  the game loads its HOME menu module. With that skipped it runs and draws; with the controllers'
+  addresses too it can be played into its menus.
+
+Stage 2, the same day: **Super Mario Galaxy** (RMGE01, revision 0; an NKit image is read as it
+is). Its 41,587 functions translate with nothing unknown. With the addresses found by
+`find-like.py` it starts at the first try, sound and pictures included, and goes through the strap
+screen, the title, making a file, the story book and Peach's letter into play: Mario runs and
+picks up star bits. Driven by scripted presses only, muted, for a few minutes; no level, no
+galaxy, no real controller. What it needed from the engine:
+
+- The **locked cache**: 16 KiB at 0xE000_0000 that the game makes of its data cache when a file
+  starts, with the processor's DMA between it and RAM (SPRs 922/923). Galaxy 2 never used it.
+- Its **controller library is older**: `KPADRead` with 132-byte records, and the connect callback
+  set in WPAD's block, not KPAD's (`Callback::Wpad`).
+- **One set of the processor's configuration registers** (HID0, HID1, HID2, HID4, WPAR) for all
+  the game's threads, as on the console: each thread had its own, and the movies (THP, decoded
+  with the locked cache) never started, as the thread decoding them saw the locked cache off.
+  Played by hand after that: the prologue movie with Bowser plays.
+
+Two development commands (`SB4_CTL`, `crates/host/src/ctl.rs`) found that: `state` prints every
+thread and the interrupts while the game goes on, and `peek ADDRESS [WORDS]` reads its memory.
+(Galaxy 1's spin is the game's own to give: Mario has none until a Luma gives it after the
+prologue, `803f223c` with 1. A shake reaches the game before that, and is turned down.)
+
+Stage 3, 22 December 2026: **Rayman Origins** (SOJE41, UbiArt engine), in `games/rayman`. Its
+console libraries are Galaxy 2's versions, so `find-like.py` gave its addresses. It goes through
+the strap screen, the Ubisoft logo movie (Bink, with sound) and reaches its title, *Press any
+button*, and on through its file menu and opening movie into the first level, where the
+Nunchuk's stick walks Rayman (seen in scripted runs; jumping and the sound in play not yet
+checked). What it needed from the engine:
+
+- **The GPU's FIFO breakpoint** (`GXEnableBreakPt`, `crates/hw/src/bus.rs`): UbiArt waits for it
+  to know the GPU is done with a frame.
+- **Depth clamped as the console does** (`clip_position` in `crates/render/shaders/uber.wgsl`): its
+  2D is drawn with a viewport from -1 to 1 in depth, which the console clamps and Vulkan clipped,
+  so the strap screen was black.
+- **AX sound** (`crates/audio/src/ax.rs`, after Dolphin's AXWii): the DSP program most Wii games
+  load.
+- **Its remote announced before it reads one**: its controller manager (800eb3f8, every frame)
+  reads a remote only once the connect callback has told it of one, which a Wii's system does
+  when a remote comes. A hook there calls `sb4_host::pad::announce_if_present` first; the KPAD
+  layout itself is Galaxy 2's (checked: channels of 1672 bytes, records of 0xF0).
+- **System replies that take time** (`crates/hw/src/ipc.rs`, 0.1 ms): with instant replies a
+  thread reading the disc never yielded, its scene loader finished before the main thread had
+  noted it as started, and the game waited after the logos for ever.
+
+The same day, two more, from the template with the addresses `find-like.py` gave:
+
+- **New Super Mario Bros. Wii** (SMNE01, revision 2), in `games/nsmbw`. It reads the disc's
+  burst cutting area and shows the disc error unless it is a pressed disc's (`crates/hw/src/ios/di.rs`
+  now answers as one, as Dolphin does). Most of its code is in four modules (`files/rels`), which
+  are not recompiled: the game says so (`Port::loads_modules`) and the interpreter runs them from
+  memory, where the game loaded and relocated them. Its KPAD is between Galaxy 1's and 2's
+  (channels of 1400 bytes, records of 0xB0). It is played with the remote and Nunchuk (the game
+  takes them as well as the remote held sideways: the stick moves, A jumps). With scripted presses
+  it makes its save, plays the opening, and on World 1's map goes into 1-1, where Mario runs,
+  jumps, stomps a Goomba and takes coins; the run kept about 60 frames a second, the interpreted
+  modules and all.
+- **Bully: Scholarship Edition** (RB7E54), in `games/bully`: one executable of 6.4 MB, no modules.
+  It goes through its warning screens into the Rockstar opening movie, with AX sound (some gaps of
+  a few buffers were logged). Not yet driven further; its controllers are not wired.
+- **Mario Kart Wii** (RMCE01), in `games/mkwii`: its game is one module of 4.9 MB
+  (`files/rel/StaticR.rel`), run by the interpreter. It made its save and then said *Could not
+  write to/read from Wii system memory*: `NWC24OpenLib` gave -20, as WiiConnect24's friend,
+  download and mail lists were not there. A console's system menu makes them, and Dolphin copies
+  them in; `nand::prepare` now makes empty ones (the same bytes as Dolphin's, for all but the
+  settings and the download list, which are made with nothing in them). With them it reaches
+  *Press the A Button* from an empty storage. A missing Mii database (`RFL_DB.dat`) is no
+  trouble to it. `ReadDir` on a file now answers EINVAL, as IOS does. Its KPAD is Galaxy 1's
+  generation (`KPADRead`, records of 132 bytes, channels of 1336), but it sets no connect
+  callback (only its HOME Button menu does, while open): it asks `WPADProbe` and reads only a
+  remote that answers. `Callback::None` says so, and the probe tells of the remote. Played as a
+  Wii Remote with Nunchuk (A drives, the stick steers): from an empty storage, A presses make a
+  license and start a 50cc Grand Prix on Luigi Circuit, and the kart drives and turns.
+  It is also played as the wheel: `PadLibrary::wheel` says a game can be, and the setting
+  `input.held_sideways` (*Hold the Wii Remote sideways (wheel)* on the Controls page, shown only
+  for such a game) has `kpad::Synth::held_sideways` give a remote alone, held upright as a
+  wheel: the stick turns it (50 degrees at the rim, a leant gamepad adds its roll), A is 2,
+  B is 1, Z and C are the B trigger, the D-pad turns with the remote. The game takes it for
+  the wheel (its menus show 1 and 2), and 2 drives and the stick steers both ways. The
+  GameCube pad is not given yet.
+- **Donkey Kong Country Returns** (SF8E01, revision 1), in `games/dkcr`: Retro Studios' engine,
+  its game code in RSO modules run by the interpreter. Its OS, KPAD and WPAD are Galaxy 2's to the
+  instruction. Its controller manager reads a remote only once told of one, which on a console
+  KPAD's sampling callback does: `hle_pad_update` tells of it every frame. 804a8550 is `KPADRead`
+  (it falls into `KPADReadEx`), hooked as that. Two engine fixes came from it. Its font is one C8
+  texture whose layers of letters are picked by loading another palette into the same place
+  within a frame, so a palette's colours are now in the texture's key (`TextureKey::tlut`, which
+  also stops TMEM offsets past 0x10000 spoiling the palette's format). And it clears the colour
+  alone before its scene (for its shadows' copies), drawn with a pipeline of fixed state, after
+  which the front face was left Vulkan's default and every face was culled the wrong way: no
+  sky, sea or island. The front face is now set again with the rest of the state. With A and B
+  held it reaches its title, the file select, the opening and level 1-1. There DK waits in his hut
+  for the remote and Nunchuk to be shaken. It reads its shakes from WPAD's raw reports
+  (`KPADGetUnifiedWpadStatus`, 804aa030, answered with the raw acceleration of both), filters
+  them and sorts each swing by its direction into motion "buttons" (8038a350, 803853c0, the
+  masks at 805741e0); the door and the slap take a jerk up (bit 0x100). So a shake asked for by a
+  key or a button (`kpad::Status::shaking`) jerks both up by 4 g and back to rest, 8 samples each,
+  in the raw reports alone: KPAD's own record keeps the pose Galaxy's spin is tuned to. With it
+  DK breaks out of his hut onto the beach and slaps the ground.
+- **Disney Epic Mickey** (SEME4Q), in `games/epicmickey`: the same SDK as Donkey Kong Country
+  Returns (December 2009), its addresses found against that game's. It marks the graphics
+  breakpoint where its frame ended, a little behind the write pointer, and waits for it before
+  the next frame: a console's GPU reads behind the CPU and gets there later. Here the GPU has
+  read everything at once, so a mark up to 64 KB behind the write pointer counts as reached.
+  It reads the remote with `KPADReadEx` (805f21d0), its `KPADRead` beside it. Every third frame
+  it draws Mickey's silhouette in the top-left corner, copies it to a texture and then copies the
+  picture to the display at a framebuffer the video interface is never pointed at, only to clear
+  it: the console never shows that copy. A copy to the display is now shown only if the video
+  interface has been pointed at its framebuffer (`CommandStream::shows_framebuffer`, from VI's
+  TFBL). With A held where the game asks, it reaches its first level, the Mad Doctor's lab, at
+  30 frames a second, as on the console, or at 60: its main loop waits for two retraces a
+  frame and then spins until a frame's time, 1/30 s kept in its data, has gone by. game.cfg's
+  `patch` recompiles the wait for one retrace and `poke` puts 1/60 s in the module's data once
+  it is linked; the game times its play by that, so at 60 it runs at its own speed (getting to
+  the lab takes twice the frames). Its game code is a module, recompiled with the rest (see
+  Modules below).
+- **Kirby's Return to Dreamland** (SUKE01), in `games/kirby`: its link map is on the disc
+  (`files/iuk.MAP`), so every address is found by name. Its code checks itself against
+  tampering, written by an obfuscator in about 5,300 places. Each check takes the address of words
+  of data beside its code with a `bl` over them onto `mflr rN` (N from 14): not a call, and the
+  data is no function (`Code::pc_load`). Some then hide a jump: an address worked out from those
+  words, put in LR and taken with `blr`. The recompiler follows the straight code from the
+  `mflr`, keeping what it can know of the registers, the stack frame and the code's words, and
+  makes such a `blr` a jump within the function (`Code::worked_out_jump`, 1,155 in Kirby, none
+  in the other games). Three `bl`s jump over longer junk to the middle of their function and are
+  `patch`ed to `b`. The code it sums is the disc's, unchanged, so the sums agree. The movie scene
+  also opens `/dev/sdio/slot1`, there on every console, and won't go on without it; it is
+  answered now. With A, 2 and + it gets through the file select, the opening movie and onto
+  level 1's map.
+
+Galaxy 1 and 2 still reach their titles after these changes; the replay of Galaxy 2's title is
+the same to the pixel.
+
+**The window's mode changes at once on Windows** (framed, borderless, fullscreen), from the
+settings menu: the window takes the new style and the swapchain is made again; the title bar is
+put away while it covers a monitor (elsewhere it waits for the next start).
+
+**HDR, its format and the colour depth change at once too**: the renderer is made again while
+the game runs (`App::remake_renderer`, a few hundred milliseconds). The game's side is told
+(`sb4_gx::frame::renderer_remade`) and sends every texture and run of geometry anew from its next
+frame, forgetting its framebuffer copies; frames made for the old renderer are dropped. Not in a
+headset. Anti-aliasing, the upscaler and frame generation are made again the same way.
+
+**The aspect ratio**: a port that widens what it draws says so (`Port::widens`); one that does not
+is shown at its own `native_aspect` with bars at the sides, never stretched, and the menu says so.
+
+**The engine widens the others** where *Widen the picture* (`display.engine_widening`, the
+Display page; off by default) is on: a game that draws at its own aspect ratio is drawn into the
+wider picture, each draw over the whole framebuffer made narrower about the middle by as much as
+the picture is wider (`widened` in uber.wgsl, `Blocks::wide`, `sb4_render::widen_from`). The
+world in perspective so sees further to the sides and the interface keeps its shape in the
+middle; a flat draw's corners at or past a side stay there, so a fade or a full-screen picture
+covers the whole width and a bar from a side stays on it. Draws into a part of the framebuffer
+(to be copied) are left alone, and so are VR's eyes. Peeks are read where the game's pixel is
+drawn now. It follows a new ratio while the game runs. What the game itself leaves out past its
+own sides (culling) stays out: NSMBW's title shows that at its far left. Seen at 21:9 in NSMBW
+(title, file select, opening), Donkey Kong (title, beach, Kong's house), Mario Kart (menus),
+Rayman (file select) and Epic Mickey (logos, the book).
+
+**Galaxy 1 widens too** (`games/smg1/src/widescreen.rs`, ten hooks found by comparing with Galaxy 2):
+its layout width is 832 at 16:9 (Galaxy 2's 812), its HUD narrowing 0.75 (608/812 there), and its
+camera's aspect ratio a 16:9 written into the code (`80097288`), which culling asks too, so the
+camera is given the picture's. Its nw4r panes have the fields from the alpha on 4 bytes earlier.
+Not done yet: 16:9-framed models (Galaxy 2 widens its wipes, scenario sky, heat shimmer) and the
+effects' and pointer's centre constants; none showed in the file select, the Gateway or its
+cutscene at 21:9 and 32:9. A port that can follow a new ratio while it runs (`Port::reshapes`,
+`Port::reshape`) has it change at once: Galaxy 2 sets its layout width and the floats its code
+reads it by again, and the renderer draws that much wider (`App::reshape_picture`). Models widened
+as they were set up (the prologue's sky, the wipes) keep their width until they are set up again.
+
+**F12 saves a screenshot** (`crates/render/src/screenshot.rs`): the next game frame drawn, as
+`shot` on the control channel writes it (no menu or overlay; HDR as a PQ PNG), in the player's
+Pictures folder as Windows has it (OneDrive's, say), in a folder of the port's title. F2, F3, F4
+and F12 cannot be bound to the game's buttons.
+
+**Button prompts** are the engine's by default (`Port::dress`): the picture font and button
+layouts are looked for where Galaxy 2 keeps them (per language) and where Galaxy 1 does
+(`LayoutData/Font.arc`, the `*GuidanceReplace.arc` cards). Galaxy 1's font has no D-pad with one
+arm lit (the whole D-pad stands in) and uses the glyphs Galaxy 2 leaves for the second player's
+pictures for its own, so those are left alone there.
+
+## The test battery
+
+`tools/battery.py` runs every game above, muted and in the background, three at a time, and
+checks two things at a few points of each (title screens, menus, DK's level 1-1): that the game
+still gets there (its pictures near that frame are compared with ones kept before, a few seconds
+either way, as timing moves from run to run), and that those frames are still drawn the same to
+the pixel (their commands were recorded and are played again). `record` keeps the references in
+`battery/`, git-ignored, as they are the games' own pictures; `check` takes about three and a half
+minutes for all eight and fails if any point does. A change to the engine is checked with it
+before it is committed, and a game that gets further gets its points moved on with `record`.
+
+## Opening warnings
+
+game.cfg's `intro` lines are patches that start a game past its opening warnings (the remote
+strap's reminder). They are recompiled in; where the player turns *Skip opening warnings*
+(`play.skip_intro`, the Game page, shown only for a game with such lines) off, the functions
+holding them run from memory through the interpreter instead, as the game's own code
+(`sb4_interp::run_from_memory`, which finds them by the code table's ranges: a function's code
+may lie away from its entry). It changes from the next start.
+
+- Galaxy 1 and 2: LogoScene starts at its "wait for the system" state, past the three that show
+  the strap screen, wait for A and fade it out (Galaxy 2's was a fixed hook before).
+- NSMBW: dScBoot_c goes from FadeOutWait to WiiStrapFadeOut (no waiting) and from it to
+  NandCommandEndWait, past the controller information ("hold the remote sideways").
+- Mario Kart: the DOL's strap screen goes on as soon as StaticR is in.
+- Rayman: every state of the strap screen is the end of its fade-out.
+- Donkey Kong: the strap screen (an IOWin, 8030fd30) starts its 21-second count at 0, as it
+  does for a second showing, so it goes as soon as it is ready.
+- Bully: the strap screen's loop (80115f68) starts at its last state, so it is over at once.
+- Epic Mickey: nothing to do: the disc's Config.ini has `WiiWristStrapShow=false`.
+- Kirby: the strap screen's 19-second timer starts at 0, so it fades out as soon as it has
+  faded in; "hold the Wii Remote sideways" after it stays.
+
+## Controllers
+
+Every game gets the same ones, from `crates/host/src/pad.rs` and `crates/input`, by giving the
+addresses of its controller library (`PadLibrary`) and four hooks:
+
+- **A real Wii Remote**, with its Nunchuk, pointer, motion, vibration and battery. Looked for from
+  the start (macOS: once switched on). On Windows it is paired from the menu (Controls, *Pair a Wii
+  Remote*, then its red SYNC button). A remote paired before is forgotten only when the player asks
+  to pair it again.
+- **Gamepads with motion sensors** (PlayStation, Switch), on by default: turning points, a shake is
+  the remote's shake, and leaning tilts the remote in what the game reads. A game that steers by
+  tilting in its own way can take the last one over (`Port::pads_tilt`), as Galaxy 2 does. On
+  Windows the sensors need `SDL3.dll` beside the program, which `sb4 sdl` puts there.
+- **Any other gamepad, keyboard and mouse**, as in FaceShip.
+
+Tried on 21 December 2026: the bare template with these hooks goes through Galaxy 2's title and
+file select with scripted presses, and the menu's pairing search starts. Not tried by hand: a real Wii
+Remote on this engine, a gamepad's sensors, the remote's speaker in the template.
+
+## What another game still lacks
+
+1. **More kinds of controllers.** Two players at most, the second without a Nunchuk. Missing: the
+   remote held sideways with buttons placed for it, the Classic Controller, MotionPlus, the
+   Balance Board, GameCube pads, and three or four players.
+2. **OS addresses** are found by comparing with a known game (`tools/find-like.py`); they could be
+   found by signature without one.
+3. **Modules** (REL, RSO) loaded at run time are run by the interpreter from memory when the
+   game says it loads them (`Port::loads_modules`). A REL can be recompiled with the rest:
+   `SB4_DUMP_MODULES=<folder>` writes each linked module's sections as the game runs (from the
+   OS's list at 800030c8), and `text`/`data` lines in game.cfg take them into the recompile.
+   Its functions start as run from memory, and each runs as recompiled from the first call at
+   which its code in memory is the same as then (`linked_module_function` in the interpreter);
+   an `icbi` over changed code sends it back. Disney Epic Mickey, New Super Mario Bros. Wii
+   (its four modules) and Mario Kart Wii (StaticR) do so. Epic Mickey's cut the CPU it uses by
+   a fifth; the other two gained little: what weighs in Mario Kart's race is a sound thread's mixing
+   on the CPU (801b4d08 and 801b5194, called from StaticR's 8054ccd4: paired singles over 16-bit
+   samples), in the DOL and recompiled either way. Those loads were made cheaper for every game (a table
+   of the 64 scale factors, inline): the race's game thread went from 10.2 to 8.8 ms a frame. The dumps
+   are the game's own code, kept in `games/*/modules` (git-ignored), and depend on where the
+   game loads the module: linking it from the disc's file instead would need neither. RSO
+   modules (Donkey Kong Country Returns) are not dumped yet.
+4. **Sound.** The DSP programs of Nintendo's own games (`crates/audio/src/dac`) and the Wii's AX
+   (`crates/audio/src/ax.rs`, its newer versions only; not the GameCube's AX, nor AX's compressor,
+   initial time delay or the DSP ROM's polyphase rate converter, done as linear).
+5. **The settings menu, its look and the launcher** are drawn from Galaxy 2's files
+   (`crates/look`, `crates/render`: `room.rs`, `overlay/art.rs`, `prompts.rs`, `titlebar.rs`), and
+   the settings folder is shared with FaceShip's (`sb4-recomp`): each game needs its own.
+6. **The renderer's guesses** (which draw is the sky, the shadow, the HUD) were made on Galaxy 2.
+
+## Stages
+
+1. Split the engine from Galaxy 2. Done, but for points 5 and 6.
+2. A second, similar game to its title and into play (Super Mario Galaxy). Done to the first
+   steps of play; to be played further.
+3. A very different game (Rayman Origins): into its first level, with AX sound and its
+   controllers. Next: play it through; modules recompiled (NSMBW).
+4. One command that makes a project from a disc, and the guide to go with it.
+5. Online: either the game's own mode (the console's network calls, `/dev/net/ip/top` and the
+   services over it, with a server kept by fans), or local multiplayer with the controllers kept in step between PCs.
+   Not studied yet.

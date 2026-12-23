@@ -1,0 +1,147 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "BullyWiiRecomp",
+  "repo": "mpolizel/BullyWiiRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your copy of Bully: Scholarship Edition (RB7E54): an RVZ or WIA image made with Dolphin, an ISO, WBFS or CISO image (with the Wii's common key), or a folder Dolphin extracted it to.",
+      "role": "game",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "rvz",
+            "wia"
+          ]
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "iso",
+            "wbfs",
+            "ciso"
+          ],
+          "requires": [
+            "key"
+          ]
+        },
+        {
+          "type": "folder"
+        }
+      ],
+      "check": {
+        "ids": [
+          "RB7E54"
+        ]
+      }
+    },
+    {
+      "id": "key",
+      "label": "The Wii's common key, which an ISO, WBFS or CISO image needs: a 16-byte file, or 32 hex digits in a text file.",
+      "role": "key",
+      "formats": [
+        {
+          "type": "file"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "BullyWiiRecomp.exe",
+      "BullyWiiRecomp-x86_64.AppImage"
+    ],
+    "args": [
+      "prepare",
+      "--game={input:game}",
+      "--common-key={input:key}",
+      "--out={data}/BullyWiiRecomp"
+    ],
+    "label": "Building BullyWiiRecomp from your copy (about 15 minutes the first time)",
+    "done": [
+      "{data}/built.txt"
+    ],
+    "keeps_copy": true,
+    "options": [
+      {
+        "id": "rust",
+        "label": "Rust",
+        "note": "BullyWiiRecomp is built on this PC with Rust. Where Rust is missing or too old, setup installs or updates it with Rust's own installer, rustup (about 1.5 GB from rust-lang.org, for your user).",
+        "required": true,
+        "args": [
+          "--accept-rust-license"
+        ],
+        "license": {
+          "name": "Rust's licences (MIT and Apache 2.0)",
+          "url": "https://www.rust-lang.org/policies/licenses"
+        }
+      },
+      {
+        "id": "msvc",
+        "label": "Microsoft's C++ build tools",
+        "note": "On Windows the build needs Microsoft's C++ build tools. Where they are missing, setup installs them with Microsoft's own installer (about 5 GB from Microsoft; Windows asks you to allow it).",
+        "os": [
+          "windows"
+        ],
+        "required": true,
+        "args": [
+          "--accept-microsoft-license"
+        ],
+        "license": {
+          "name": "Microsoft Software License Terms",
+          "url": "https://visualstudio.microsoft.com/license-terms/"
+        }
+      }
+    ]
+  },
+  "start": {
+    "program": [
+      "BullyWiiRecomp.exe",
+      "BullyWiiRecomp-x86_64.AppImage"
+    ],
+    "args": [
+      "play",
+      "--out={data}/BullyWiiRecomp"
+    ]
+  },
+  "saves": [
+    "{data}/nand",
+    "{data}/settings.toml"
+  ],
+  "folders": {
+    "game": [
+      {
+        "path": "{data}/BullyWiiRecomp/extracted"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/logs"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "logs",
+      "label": "Logs",
+      "help": "The game's log from its last two starts, for a bug report.",
+      "open": "logs"
+    }
+  ],
+  "system": {
+    "windows": {
+      "version": "10",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    }
+  }
+}

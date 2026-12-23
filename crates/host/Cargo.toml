@@ -1,0 +1,25 @@
+[package]
+name = "sb4-host"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+description = "Runs a recompiled game: window, sound, input, console and command line, for any game that implements `Port`"
+
+[dependencies]
+sb4-runtime = { path = "../runtime" }
+sb4-dol = { path = "../dol" }
+sb4-hw = { path = "../hw" }
+sb4-interp = { path = "../interp" }
+sb4-hd = { path = "../hd" }
+sb4-render = { path = "../render" }
+sb4-input = { path = "../input" }
+sb4-look = { path = "../look" }
+sb4-settings = { path = "../settings" }
+sb4-audio = { path = "../audio" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+# SDL's signals in a headless run.
+sb4-sdl = { path = "../sdl" }

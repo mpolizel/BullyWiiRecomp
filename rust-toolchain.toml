@@ -1,0 +1,4 @@
+[toolchain]
+channel = "1.99.1"
+# Clippy for the CI (tests and lints run on the same toolchain).
+components = ["clippy"]

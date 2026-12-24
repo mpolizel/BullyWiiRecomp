@@ -153,15 +153,13 @@ pub fn layout(area: Rect, s: f32, logo_aspect: Option<f32>) -> Layout {
 /// logo's gold.
 pub fn header(painter: &egui::Painter, cx: &Cx, l: &Layout, name: &str) {
     if !cx.theme.paint_logo(painter, l.logo, cx.motion()) {
-        cx.theme.text_ink(
-            painter,
-            Face::Title,
-            l.logo.left_center(),
-            Align2::LEFT_CENTER,
-            name,
-            l.logo.height() * 0.6,
-            cx.gold_ink(),
-        );
+        // (As big as the logo's place is tall, and no wider than it: a long name is smaller.)
+        let mut size = l.logo.height() * 0.6;
+        let wide = cx.theme.measure(Face::Title, name, size);
+        if wide > l.logo.width() {
+            size *= l.logo.width() / wide;
+        }
+        cx.theme.text_ink(painter, Face::Title, l.logo.left_center(), Align2::LEFT_CENTER, name, size, cx.gold_ink());
     }
 }
 
@@ -174,7 +172,7 @@ pub fn column_shade(painter: &egui::Painter, cx: &Cx, screen: Rect) {
     cx.theme.fill_h(
         painter,
         column,
-        fade(color::SHADE, 0.62),
+        fade(color::SHADE(), 0.62),
         egui::Color32::TRANSPARENT,
     );
 }
@@ -489,20 +487,20 @@ pub fn pack_status_rows(ui: &Ui, cx: &Cx, rows: &mut Rows, row: &PackRow) {
     let s = cx.s;
     for (tone, text) in &row.notes {
         let ink = match tone {
-            PackTone::Plain => color::FAINT,
-            PackTone::Good => color::GOOD,
-            PackTone::Warn => color::WARN,
-            PackTone::Bad => color::BAD,
+            PackTone::Plain => color::FAINT(),
+            PackTone::Good => color::GOOD(),
+            PackTone::Warn => color::WARN(),
+            PackTone::Bad => color::BAD(),
         };
         rows.note(ui, cx, text, ink);
     }
     if let Some((fraction, words)) = &row.bar {
         let bar = rows.strip(16.0);
         let done = Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * fraction.clamp(0.0, 1.0), bar.bottom()));
-        cx.theme.fill(ui.painter(), bar, color::FIELD);
-        cx.theme.fill(ui.painter(), done, color::CHOSEN);
-        cx.theme.outline(ui.painter(), bar, (1.5 * s).max(1.0), color::FIELD_EDGE);
-        rows.note(ui, cx, words, color::DIM);
+        cx.theme.fill(ui.painter(), bar, color::FIELD());
+        cx.theme.fill(ui.painter(), done, color::CHOSEN());
+        cx.theme.outline(ui.painter(), bar, (1.5 * s).max(1.0), color::FIELD_EDGE());
+        rows.note(ui, cx, words, color::DIM());
     }
 }
 
@@ -553,7 +551,7 @@ impl Host<'_> {
     /// what the game started with.
     pub(crate) fn next_start(&self, ui: &Ui, cx: &Cx, rows: &mut Rows, differs: impl FnOnce(&Settings) -> bool, note: &str) {
         if self.running.is_some_and(differs) {
-            rows.note(ui, cx, note, color::WARN);
+            rows.note(ui, cx, note, color::WARN());
         }
     }
 }
@@ -1181,7 +1179,7 @@ impl Pages<'_> {
                 }
                 // Borderless: the window is the monitor's size.
                 WindowMode::Borderless => {
-                    rows.note(ui, cx, &format!("The window covers the whole monitor: {} x {}.", desktop.0, desktop.1), color::FAINT);
+                    rows.note(ui, cx, &format!("The window covers the whole monitor: {} x {}.", desktop.0, desktop.1), color::FAINT());
                 }
             }
         }
@@ -1220,7 +1218,7 @@ impl Pages<'_> {
                     cx.sfx(Sfx::Select);
                 }
                 let rect = if on_height { right } else { left };
-                cx.theme.outline(ui.painter(), rect, (2.0 * s).max(1.5), color::ACCENT);
+                cx.theme.outline(ui.painter(), rect, (2.0 * s).max(1.5), color::ACCENT());
             }
             let keyed = if custom { key_step(keys) } else { 0 };
             let display = &mut self.settings.display;
@@ -1243,9 +1241,9 @@ impl Pages<'_> {
                 ":",
                 TEXT * s,
                 if custom {
-                    color::TEXT
+                    color::TEXT()
                 } else {
-                    fade(color::TEXT, 0.38)
+                    fade(color::TEXT(), 0.38)
                 },
             );
             let step = widgets::stepper(
@@ -1262,14 +1260,14 @@ impl Pages<'_> {
         // (A game that draws at its own aspect ratio: the engine can widen it.)
         if ENGINE_WIDENS.load(std::sync::atomic::Ordering::Relaxed) {
             page::switch_row(ui, cx, rows, "Widen the picture", "engine_widening", &mut self.settings.display.engine_widening);
-            rows.note(ui, cx, "The engine widens what the game draws: the world is seen further to the sides, the HUD stays in the middle. The game may leave things out at the edges.", color::FAINT);
+            rows.note(ui, cx, "The engine widens what the game draws: the world is seen further to the sides, the HUD stays in the middle. The game may leave things out at the edges.", color::FAINT());
             let on = self.settings.display.engine_widening;
             host.next_start(ui, cx, rows, |r| r.display.engine_widening != on, "This changes the next time the game starts.");
         }
         let now = &self.settings.display;
         // (Where the game follows a new ratio while it runs, it changes at once.)
         if ASPECT_FIXED.load(std::sync::atomic::Ordering::Relaxed) {
-            rows.note(ui, cx, "This game is shown at 16:9 for now: it does not draw a wider picture yet.", color::WARN);
+            rows.note(ui, cx, "This game is shown at 16:9 for now: it does not draw a wider picture yet.", color::WARN());
         } else if !ASPECT_FOLLOWS.load(std::sync::atomic::Ordering::Relaxed) {
             host.next_start(
                 ui,
@@ -1383,7 +1381,7 @@ impl Pages<'_> {
             graphics.vsync = modes[i];
         }
         if graphics.vsync == Vsync::Half {
-            rows.note(ui, cx, "A frame for every second refresh of the screen: half its rate, evenly.", color::FAINT);
+            rows.note(ui, cx, "A frame for every second refresh of the screen: half its rate, evenly.", color::FAINT());
         }
         page::switch_row(
             ui,
@@ -1397,7 +1395,7 @@ impl Pages<'_> {
             ui,
             cx,
             "The game ticks 60 times a second; interpolation draws the frames in between.",
-            color::FAINT,
+            color::FAINT(),
         );
 
         if host.kits.reflex {
@@ -1423,7 +1421,7 @@ impl Pages<'_> {
             if let Some(i) = page::choice_row(ui, cx, rows, name, "reflex", &labels, current, true) {
                 graphics.reflex = modes[i];
             }
-            rows.note(ui, cx, note, color::FAINT);
+            rows.note(ui, cx, note, color::FAINT());
         }
 
         let overlays = PerformanceOverlay::ALL;
@@ -1445,7 +1443,7 @@ impl Pages<'_> {
             ui,
             cx,
             "Dev adds frame times, 1% lows, a graph, and CPU, GPU and memory use. F3 switches in game.",
-            color::FAINT,
+            color::FAINT(),
         );
     }
 
@@ -1459,7 +1457,7 @@ impl Pages<'_> {
         if cfg!(target_os = "macos") && !screen.is_some_and(|s| s.capable) {
             // A Mac's screen that cannot show HDR has the game draw in SDR whatever is set, so
             // nothing is offered.
-            rows.note(ui, cx, crate::hdr::why_not(screen).unwrap_or_default(), color::FAINT);
+            rows.note(ui, cx, crate::hdr::why_not(screen).unwrap_or_default(), color::FAINT());
             self.color_depth_rows(ui, cx, rows, host);
             return;
         }
@@ -1467,9 +1465,9 @@ impl Pages<'_> {
         page::switch_row(ui, cx, rows, "HDR", "hdr", &mut display.hdr);
         let on = display.hdr;
         match (on, crate::hdr::why_not(screen)) {
-            (true, Some(why)) => rows.note(ui, cx, why, color::WARN),
-            (true, None) => rows.note(ui, cx, "The world's brightest light goes past white, up to the max brightness. The HUD and menus stay at paper white.", color::FAINT),
-            (false, _) => rows.note(ui, cx, "The picture is shown as an ordinary screen shows it.", color::FAINT),
+            (true, Some(why)) => rows.note(ui, cx, why, color::WARN()),
+            (true, None) => rows.note(ui, cx, "The world's brightest light goes past white, up to the max brightness. The HUD and menus stay at paper white.", color::FAINT()),
+            (false, _) => rows.note(ui, cx, "The picture is shown as an ordinary screen shows it.", color::FAINT()),
         }
         host.next_start(ui, cx, rows, |r| r.display.hdr != on, "HDR changes the next time the game starts.");
         // Off, only what the picture is without it; HDR's own settings are kept for when it is on.
@@ -1483,7 +1481,7 @@ impl Pages<'_> {
                 ui,
                 cx,
                 "On a Mac the picture goes to the screen as extended dynamic range (EDR). 203 nits stands for the white of the Mac's own windows, and max brightness for how far above it the screen reaches now, which follows the brightness setting.",
-                color::FAINT,
+                color::FAINT(),
             );
         } else {
             let signals = HdrSignal::ALL;
@@ -1500,18 +1498,18 @@ impl Pages<'_> {
                     HdrSignal::Hdr10 => "HDR10: what HDR screens take.",
                     HdrSignal::ScRgb => "scRGB: the same picture in Windows' own format, for a screen or driver that shows HDR10 wrongly.",
                 },
-                color::FAINT,
+                color::FAINT(),
             );
             host.next_start(ui, cx, rows, |r| r.display.hdr_signal != signal, "The HDR format changes the next time the game starts.");
         }
         hdr_sliders(ui, cx, rows, "hdr", display, screen, true, [true; 5]);
         if let Some(over) = over_the_peak(display, screen) {
-            rows.note(ui, cx, over, color::WARN);
+            rows.note(ui, cx, over, color::WARN());
         }
         glow_row(ui, cx, rows, "hdr_glow", display);
-        rows.note(ui, cx, "The light glows, sparkles and flames add in the 3D scenes: 100% is as the game draws them.", color::FAINT);
+        rows.note(ui, cx, "The light glows, sparkles and flames add in the 3D scenes: 100% is as the game draws them.", color::FAINT());
         shadows_row(ui, cx, rows, "hdr", display, true);
-        rows.note(ui, cx, "How much is seen in the world's darkest places: raise it on a screen that hides them. The calibration has a test for it.", color::FAINT);
+        rows.note(ui, cx, "How much is seen in the world's darkest places: raise it on a screen that hides them. The calibration has a test for it.", color::FAINT());
 
         // The test pictures are shown by the game, in its own HDR picture: the running game
         // opens them here, and the launcher has the game show them on the screen chosen above.
@@ -1527,7 +1525,7 @@ impl Pages<'_> {
             }
         }
         if host.running.is_some() && !host.hdr_active {
-            rows.note(ui, cx, "The game is not showing HDR now: the test pictures show their true brightness once it does.", color::FAINT);
+            rows.note(ui, cx, "The game is not showing HDR now: the test pictures show their true brightness once it does.", color::FAINT());
         }
     }
 
@@ -1545,7 +1543,7 @@ impl Pages<'_> {
             ColorDepth::Eight => "8-bit: the console's picture, as it always was.",
             ColorDepth::Ten => "10-bit: drawn finer, so skies and glows shade without steps.",
         };
-        rows.note(ui, cx, depth_note, color::FAINT);
+        rows.note(ui, cx, depth_note, color::FAINT());
         host.next_start(ui, cx, rows, |r| r.display.color_depth != depth, "The colour depth changes the next time the game starts.");
     }
 
@@ -1572,7 +1570,7 @@ impl Pages<'_> {
             vec2(area.width(), area.width() / screen_aspect)
         };
         let screen = Rect::from_center_size(area.center(), screen_size);
-        cx.theme.fill(painter, screen.expand(2.0 * s), color::CHOSEN);
+        cx.theme.fill(painter, screen.expand(2.0 * s), color::CHOSEN());
         cx.theme.fill(painter, screen, Color32::BLACK);
 
         // The picture inside the screen, showing a world's sky: bars appear when the shapes
@@ -1596,7 +1594,7 @@ impl Pages<'_> {
         let safe = Rect::from_center_size(picture.center(), vec2(safe_width, picture.height()));
         if picture_aspect > NATIVE_ASPECT + 0.01 {
             cx.theme
-                .outline(painter, safe, (1.5 * s).max(1.0), fade(color::ACCENT, 0.8));
+                .outline(painter, safe, (1.5 * s).max(1.0), fade(color::ACCENT(), 0.8));
             cx.theme.text(
                 painter,
                 Face::Body,
@@ -1604,7 +1602,7 @@ impl Pages<'_> {
                 Align2::CENTER_TOP,
                 "16:9",
                 12.0 * s,
-                color::ACCENT,
+                color::ACCENT(),
             );
         }
 
@@ -1628,7 +1626,7 @@ impl Pages<'_> {
                 .pic(painter, Pic::PowerStar, rect, Color32::WHITE, false)
                 .is_none()
             {
-                cx.theme.pic(painter, Pic::Sparkle, rect, color::ACCENT, false);
+                cx.theme.pic(painter, Pic::Sparkle, rect, color::ACCENT(), false);
             }
         }
 
@@ -1655,7 +1653,7 @@ impl Pages<'_> {
                 pos2(rect.left(), rect.bottom() - 48.0 * s + i as f32 * 22.0 * s),
                 vec2(rect.width(), 20.0 * s),
             );
-            widgets::left_text(ui, cx, strip, line, SMALL * s, color::DIM);
+            widgets::left_text(ui, cx, strip, line, SMALL * s, color::DIM());
         }
     }
 
@@ -1678,7 +1676,7 @@ impl Pages<'_> {
         {
             preset.apply(graphics);
         }
-        rows.note(ui, cx, "Sets the resolution, anti-aliasing, filtering and HD textures below together.", color::FAINT);
+        rows.note(ui, cx, "Sets the resolution, anti-aliasing, filtering and HD textures below together.", color::FAINT());
 
         rows.space(8.0);
         rows.heading(ui, cx, "Resolution and smoothing");
@@ -1710,7 +1708,7 @@ impl Pages<'_> {
             (true, false) => Some("The game's own textures, as the console shows them."),
         };
         if let Some(note) = hd_note {
-            rows.note(ui, cx, note, color::FAINT);
+            rows.note(ui, cx, note, color::FAINT());
         }
         if let Some(row) = &launcher_row {
             pack_rows(ui, cx, rows, row);
@@ -1739,7 +1737,7 @@ impl Pages<'_> {
             let gpu = self.settings.graphics.gpu.clone();
             host.next_start(ui, cx, rows, |r| r.graphics.gpu != gpu, "The graphics card changes the next time the game starts.");
         }
-        rows.note(ui, cx, "The game draws with Vulkan on PC.", color::FAINT);
+        rows.note(ui, cx, "The game draws with Vulkan on PC.", color::FAINT());
     }
 
     /// The Graphics page's Resolution and smoothing rows: the upscaler, the size the game is drawn
@@ -1785,10 +1783,10 @@ impl Pages<'_> {
             None
         };
         if let Some(note) = note {
-            rows.note(ui, cx, note, color::FAINT);
+            rows.note(ui, cx, note, color::FAINT());
         }
         if let Some(note) = host.kits.upscaler_note(chosen) {
-            rows.note(ui, cx, note, color::FAINT);
+            rows.note(ui, cx, note, color::FAINT());
         }
         // Its size changes at once in the game; the upscaler itself, at the next start.
         host.next_start(ui, cx, rows, |r| r.graphics.upscaler != chosen, "The upscaler changes the next time the game starts.");
@@ -1828,7 +1826,7 @@ impl Pages<'_> {
                 );
             }
             let (w, h) = sized(share(graphics.upscale_quality));
-            rows.note(ui, cx, &format!("Drawn at {w} x {h}, shown at {width} x {height}."), color::FAINT);
+            rows.note(ui, cx, &format!("Drawn at {w} x {h}, shown at {width} x {height}."), color::FAINT());
         } else {
             // The size drawn, as a multiple of the window's. (A size named in a file from before,
             // such as 720p, is shown as the multiple it is now, and kept until the slider moves.)
@@ -1857,7 +1855,7 @@ impl Pages<'_> {
                 graphics.internal_resolution = InternalResolution::Scale;
                 graphics.internal_scale = multiple;
             }
-            rows.note(ui, cx, "Above 100% the game is drawn larger than the window and shrunk to it: finer, and slower.", color::FAINT);
+            rows.note(ui, cx, "Above 100% the game is drawn larger than the window and shrunk to it: finer, and slower.", color::FAINT());
 
             let names = level_names(&MSAA_LEVELS);
             let labels: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -1876,7 +1874,7 @@ impl Pages<'_> {
             graphics.sharpening = sharpening.round() as u32;
         }
         page::switch_row(ui, cx, rows, "Console line blending", "console_line_blend", &mut graphics.console_line_blend);
-        rows.note(ui, cx, "Blends each line with the one above, as the console's own picture is: softer.", color::FAINT);
+        rows.note(ui, cx, "Blends each line with the one above, as the console's own picture is: softer.", color::FAINT());
 
         // Frame generation, with an upscaler it goes with (it uses what the upscaler is given),
         // where a kit came with it; and the one chosen, to put it back to Off.
@@ -1888,7 +1886,7 @@ impl Pages<'_> {
             if let Some(i) = page::choice_row(ui, cx, rows, "Frame generation", "frame_generation", &labels, current, true) {
                 graphics.frame_generation = generations[i];
             }
-            rows.note(ui, cx, frame_generation_note(graphics, &host.kits), color::FAINT);
+            rows.note(ui, cx, frame_generation_note(graphics, &host.kits), color::FAINT());
             let generation = graphics.frame_generation;
             host.next_start(ui, cx, rows, |r| r.graphics.frame_generation != generation, "Frame generation changes the next time the game starts.");
         }
@@ -1902,11 +1900,11 @@ impl Pages<'_> {
         page::switch_row(ui, cx, rows, "Texture pack", "texture_pack", &mut graphics.texture_pack);
         let folder = graphics.texture_pack_folder.as_ref().map(|f| f.display().to_string());
         let (pack_note, pack_color) = match (&folder, host.textures.pack_files) {
-            (None, _) if host.textures.choose_pack.is_some() => ("No folder chosen: a pack made for the Dolphin emulator, as PNG or DDS pictures.".to_string(), color::FAINT),
-            (None, _) => ("No folder chosen: the launcher's Graphics settings choose the pack's folder.".to_string(), color::FAINT),
-            (Some(folder), Some(0)) => (format!("No tex1_ pictures found in {folder}"), color::WARN),
-            (Some(folder), Some(count)) => (format!("{count} textures in {folder}"), color::FAINT),
-            (Some(folder), None) => (folder.clone(), color::FAINT),
+            (None, _) if host.textures.choose_pack.is_some() => ("No folder chosen: a pack made for the Dolphin emulator, as PNG or DDS pictures.".to_string(), color::FAINT()),
+            (None, _) => ("No folder chosen: the launcher's Graphics settings choose the pack's folder.".to_string(), color::FAINT()),
+            (Some(folder), Some(0)) => (format!("No tex1_ pictures found in {folder}"), color::WARN()),
+            (Some(folder), Some(count)) => (format!("{count} textures in {folder}"), color::FAINT()),
+            (Some(folder), None) => (folder.clone(), color::FAINT()),
         };
         rows.note(ui, cx, &pack_note, pack_color);
         // The launcher's alone: the game has no folder dialog to open.
@@ -1939,7 +1937,7 @@ impl Pages<'_> {
         } else {
             "Writes the game's textures to files, for making a texture pack.".to_string()
         };
-        rows.note(ui, cx, &dump_note, color::FAINT);
+        rows.note(ui, cx, &dump_note, color::FAINT());
     }
 
     /// The Graphics page's Lighting rows: path tracing, where the graphics card traces rays (see
@@ -1954,7 +1952,7 @@ impl Pages<'_> {
                 ui,
                 cx,
                 "Traces the light: shadows of the level's lights, light bouncing between surfaces, reflections. It asks a lot of the graphics card.",
-                color::FAINT,
+                color::FAINT(),
             );
             let bounces: Vec<u8> = (1..=sb4_settings::MAX_BOUNCES).collect();
             let names: Vec<String> = bounces.iter().map(u8::to_string).collect();
@@ -1964,16 +1962,16 @@ impl Pages<'_> {
             if let Some(i) = page::choice_row(ui, cx, rows, "Light bounces", "path_tracing_bounces", &labels, current, on) {
                 graphics.path_tracing_bounces = bounces[i];
             }
-            rows.note(ui, cx, "With more, light reaches further into the shade; each one costs more time.", color::FAINT);
+            rows.note(ui, cx, "With more, light reaches further into the shade; each one costs more time.", color::FAINT());
             page::switch_row(ui, cx, rows, "Drop shadow when jumping", "path_tracing_jump_shadow", &mut graphics.path_tracing_jump_shadow);
-            rows.note(ui, cx, "In the air, Mario's shadow falls straight under him, to show where he will land.", color::FAINT);
+            rows.note(ui, cx, "In the air, Mario's shadow falls straight under him, to show where he will land.", color::FAINT());
             if host.kits.dlss {
                 page::switch_row(ui, cx, rows, "Ray Reconstruction", "ray_reconstruction", &mut graphics.ray_reconstruction);
                 rows.note(
                     ui,
                     cx,
                     "NVIDIA's denoiser for the traced light, with DLSS as the upscaler. Off, or with another upscaler, the game's own.",
-                    color::FAINT,
+                    color::FAINT(),
                 );
             }
         }
@@ -2102,7 +2100,7 @@ impl Pages<'_> {
         if let Some(i) = page::choice_row(ui, cx, rows, "Speakers", "speakers", &labels, current, true) {
             self.settings.audio.speakers = choices[i];
         }
-        rows.note(ui, cx, self.settings.audio.speakers.note(), color::FAINT);
+        rows.note(ui, cx, self.settings.audio.speakers.note(), color::FAINT());
         let now = &self.settings.audio;
         host.next_start(ui, cx, rows, |r| r.audio.speakers != now.speakers, "The speakers change the next time the game starts.");
 
@@ -2115,7 +2113,7 @@ impl Pages<'_> {
             ui,
             cx,
             "Pick the track on the Music screen.",
-            color::FAINT,
+            color::FAINT(),
         );
     }
 
@@ -2159,7 +2157,7 @@ impl Pages<'_> {
             PromptStyle::Vr => "A VR headset's hand controllers: the kind in use, else Touch controllers.".to_string(),
             _ => "Always these, whatever you play on.".to_string(),
         };
-        rows.note(ui, cx, &note, color::DIM);
+        rows.note(ui, cx, &note, color::DIM());
         rows.space(8.0);
 
         rows.heading(ui, cx, "Vibration");
@@ -2205,7 +2203,7 @@ impl Pages<'_> {
             };
             if let Some(said) = said {
                 let failed = matches!(pairing, Pairing::Again | Pairing::NotFound | Pairing::NoBluetooth);
-                rows.note(ui, cx, said, if failed { color::WARN } else { color::DIM });
+                rows.note(ui, cx, said, if failed { color::WARN() } else { color::DIM() });
             }
         }
         match host.pad.wii_remotes().filter(|_| remote) {
@@ -2213,26 +2211,26 @@ impl Pages<'_> {
                 ui,
                 cx,
                 "A Wii Remote paired with this computer plays as on the console: its buttons, its pointer by a sensor bar, its own shakes and tilts, its Nunchuk and its vibration. Pair it first: on Windows with the button on this page of the game's own menu, elsewhere in the system's Bluetooth settings. Then press a button on it.",
-                color::DIM,
+                color::DIM(),
             ),
-            Some(WiiRemotes::Unreadable(why)) => rows.note(ui, cx, &format!("Wii Remotes cannot be read: {why}."), color::WARN),
+            Some(WiiRemotes::Unreadable(why)) => rows.note(ui, cx, &format!("Wii Remotes cannot be read: {why}."), color::WARN()),
             Some(WiiRemotes::Read(remotes)) => {
                 match remotes[0] {
                     // (While one is being paired, the line above says what to press.)
                     None if busy => {}
-                    None => rows.note(ui, cx, "Looking for a Wii Remote. Press a button on it.", color::DIM),
+                    None => rows.note(ui, cx, "Looking for a Wii Remote. Press a button on it.", color::DIM()),
                     Some(first) => {
                         let battery = first.battery;
                         let found = if first.nunchuk { format!("Wii Remote and Nunchuk connected, battery {battery} of 4.") } else { format!("Wii Remote connected, battery {battery} of 4.") };
-                        rows.note(ui, cx, &found, color::DIM);
+                        rows.note(ui, cx, &found, color::DIM());
                         let bar = if first.sees_bar { "It sees the sensor bar." } else { "It does not see the sensor bar. Point it at the bar's lights." };
-                        rows.note(ui, cx, bar, color::DIM);
+                        rows.note(ui, cx, bar, color::DIM());
                     }
                 }
                 if self.settings.input.co_star == CoStar::WiiRemote {
                     match remotes[1] {
-                        None => rows.note(ui, cx, "No second Wii Remote yet. Press a button on it.", color::DIM),
-                        Some(second) => rows.note(ui, cx, &format!("Second Wii Remote connected, battery {} of 4.", second.battery), color::DIM),
+                        None => rows.note(ui, cx, "No second Wii Remote yet. Press a button on it.", color::DIM()),
+                        Some(second) => rows.note(ui, cx, &format!("Second Wii Remote connected, battery {} of 4.", second.battery), color::DIM()),
                     }
                 }
             }
@@ -2274,7 +2272,7 @@ impl Pages<'_> {
             CoStar::Headset => "The second player wears the headset: the right controller points, its lower button holds and grabs, its trigger shoots, its upper button or a swing spins. Player 1 plays on the computer's screen.",
             CoStar::WiiRemote => "The second Wii Remote, as on the console: it points, A holds and grabs, B shoots, a shake spins. Switch on Wii Remote above.",
         };
-        rows.note(ui, cx, note, color::DIM);
+        rows.note(ui, cx, note, color::DIM());
         rows.space(8.0);
 
         rows.heading(ui, cx, "Pointer and sticks");
@@ -2372,13 +2370,13 @@ impl Pages<'_> {
             ui,
             cx,
             "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
-            color::DIM,
+            color::DIM(),
         );
 
         rows.space(8.0);
         rows.heading(ui, cx, "Bindings");
-        rows.note(ui, cx, "Each action takes two inputs on each device: either one does it.", color::DIM);
-        rows.note(ui, cx, "Choose one, then press the key or button to use. Right-click one to clear it.", color::DIM);
+        rows.note(ui, cx, "Each action takes two inputs on each device: either one does it.", color::DIM());
+        rows.note(ui, cx, "Choose one, then press the key or button to use. Right-click one to clear it.", color::DIM());
         rows.space(4.0);
 
         // Column headings: the keyboard's two columns, then the gamepad's two.
@@ -2409,7 +2407,7 @@ impl Pages<'_> {
                 Align2::LEFT_CENTER,
                 text,
                 SMALL * s,
-                color::FAINT,
+                color::FAINT(),
             );
         }
 
@@ -2440,7 +2438,7 @@ impl Pages<'_> {
                 Rect::from_min_size(strip.min, vec2(label_room.max(10.0), strip.height())),
                 action.does(),
                 TEXT * s,
-                color::TEXT,
+                color::TEXT(),
             );
             let listening = match &*self.capture {
                 Some(c) if c.action == action && !c.fast_forward => Some((c.kind, c.slot)),
@@ -2488,7 +2486,7 @@ impl Pages<'_> {
                             pos2(rect.right() - 10.0 * s, strip.center().y),
                             vec2(strip.height() * 0.3, strip.height() * 0.46),
                         ),
-                        color::ACCENT,
+                        color::ACCENT(),
                         false,
                     );
                 }
@@ -2519,7 +2517,7 @@ impl Pages<'_> {
         ] {
             if !names.is_empty() {
                 let names: Vec<_> = names.iter().map(|name| cx.theme.say(name)).collect();
-                rows.note(ui, cx, &format!("Nothing on the {device} does: {}", names.join(", ")), color::WARN);
+                rows.note(ui, cx, &format!("Nothing on the {device} does: {}", names.join(", ")), color::WARN());
             }
         }
 
@@ -2621,7 +2619,7 @@ impl Pages<'_> {
             cx.theme.game_box(
                 painter,
                 Rect::from_center_size(centre, egui::Vec2::splat(dead * 2.0)),
-                cx.plate_style(fade(color::ACCENT, 0.3), dead),
+                cx.plate_style(fade(color::ACCENT(), 0.3), dead),
             );
             let (x, y) = host.pad.stick(i == 0);
             let live = (x * x + y * y).sqrt() > deadzone;
@@ -2650,7 +2648,7 @@ impl Pages<'_> {
                 Align2::CENTER_TOP,
                 label,
                 SMALL * s,
-                color::DIM,
+                color::DIM(),
             );
         }
     }
@@ -2981,31 +2979,31 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
         rows.fit_labels(cx, &["Max brightness", "Paper white", "Glow strength", "Compare"]);
         rows.heading(ui, cx, STEPS[step].0);
         if !active {
-            rows.note(ui, cx, not_shown, color::WARN);
+            rows.note(ui, cx, not_shown, color::WARN());
         }
         match step {
             0 => {
                 hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [true, false, false, false, false]);
-                rows.note(ui, cx, "Raise it until the star in the bright box cannot be seen, then lower it until it just can.", color::DIM);
-                rows.note(ui, cx, &screen_says(screen), color::FAINT);
+                rows.note(ui, cx, "Raise it until the star in the bright box cannot be seen, then lower it until it just can.", color::DIM());
+                rows.note(ui, cx, &screen_says(screen), color::FAINT());
             }
             1 => {
                 hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [false, true, false, false, false]);
                 match over_the_peak(display, screen) {
-                    Some(over) => rows.note(ui, cx, over, color::WARN),
-                    None if cfg!(target_os = "macos") => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as macOS shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM),
-                    None => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM),
+                    Some(over) => rows.note(ui, cx, over, color::WARN()),
+                    None if cfg!(target_os = "macos") => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as macOS shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM()),
+                    None => rows.note(ui, cx, "How bright the HUD, menus and text are: the left box. Automatic is as bright as Windows shows its own windows (the right box). With the midpoint automatic, the world's white follows it.", color::DIM()),
                 }
             }
             2 => {
                 shadows_row(ui, cx, &mut rows, "calibration", display, true);
-                rows.note(ui, cx, "All five stars should be seen against the black, the first only just. Raise the shadows if some cannot be seen; lower them if the first is plain to see.", color::DIM);
+                rows.note(ui, cx, "All five stars should be seen against the black, the first only just. Raise the shadows if some cannot be seen; lower them if the first is plain to see.", color::DIM());
             }
             _ => {
                 hdr_sliders(ui, cx, &mut rows, "calibration", display, screen, true, [false, false, true, true, true]);
                 glow_row(ui, cx, &mut rows, "calibration_glow", display);
                 page::switch_row(ui, cx, &mut rows, "Compare", "calibration_compare", &mut state.compare);
-                rows.note(ui, cx, "Seen on the game's own picture. The midpoint is how bright the world is (automatic: its white at paper white); highlights raise its brightest colours past white; saturation gives it more colour; glow is the light it adds. Compare shows the picture as without HDR on the left.", color::DIM);
+                rows.note(ui, cx, "Seen on the game's own picture. The midpoint is how bright the world is (automatic: its white at paper white); highlights raise its brightest colours past white; saturation gives it more colour; glow is the light it adds. Compare shows the picture as without HDR on the left.", color::DIM());
             }
         }
         // The test picture, under the rows: the box, and the star (or stars) in it.
@@ -3019,7 +3017,7 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
         if step < 3 && room.height() > 60.0 * s {
             let height = room.height().min(room.width() * 0.55);
             let patch = Rect::from_min_size(room.min, vec2(room.width(), height));
-            cx.theme.outline(painter, patch.expand(2.0 * s), (2.0 * s).max(1.0), color::CHOSEN);
+            cx.theme.outline(painter, patch.expand(2.0 * s), (2.0 * s).max(1.0), color::CHOSEN());
             let size = vec2(height * 0.6, height * 0.6);
             match step {
                 // The box at the top of the signal, the star (black on the page) at the setting.
@@ -3035,7 +3033,7 @@ pub fn draw_calibration(ctx: &egui::Context, cx: &Cx, below: Rect, display: &mut
                     if let Some(white) = screen.and_then(|s| s.sdr_white) {
                         let right = Rect::from_min_max(pos2(patch.center().x, patch.top()), patch.max);
                         patches.push(HdrPatch { rect: right, levels: [0.0, white], signal: false, compare: false });
-                        painter.line_segment([pos2(right.left(), right.top()), pos2(right.left(), right.bottom())], egui::Stroke::new((2.0 * s).max(1.0), color::CHOSEN));
+                        painter.line_segment([pos2(right.left(), right.top()), pos2(right.left(), right.bottom())], egui::Stroke::new((2.0 * s).max(1.0), color::CHOSEN()));
                     }
                 }
                 // Black, with the stars from the darkest up, each at its level of the patch's.

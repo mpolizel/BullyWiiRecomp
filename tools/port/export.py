@@ -22,7 +22,7 @@ PORTS = {
     "nsmbw": ("NSMBWWiiRecomp", "New Super Mario Bros. Wii", ["SMNE01"], "Plays from the title screen into World 1-1."),
     "mkwii": ("MKWWiiRecomp", "Mario Kart Wii", ["RMCE01"], "Reaches the menus and drives (2 drives, the stick steers); the GameCube controller is not done yet."),
     "rayman": ("ROWiiRecomp", "Rayman Origins", ["SOJE41"], "Goes from the title screen through the file menu and the opening movie into the first level."),
-    "bully": ("BullyWiiRecomp", "Bully: Scholarship Edition", ["RB7E54"], "Goes through its warning screens into the opening movie; its controls are not wired yet, so it is not playable yet."),
+    "bully": ("BullyWiiRecomp", "Bully: Scholarship Edition", ["RB7E54"], "Goes through its warning screens and the opening into the game, where Jimmy walks with the Wii Remote and Nunchuk; the rest is still being tested."),
     "dkcr": ("DKCRWiiRecomp", "Donkey Kong Country Returns", ["SF8E01"], "Plays from the title screen into World 1, with a crash now and then that is being looked into."),
     "epicmickey": ("DEMWiiRecomp", "Disney Epic Mickey", ["SEME4Q"], "Plays from the title screen into its first level, the Mad Doctor's lab."),
     "kirby": ("KRtDWiiRecomp", "Kirby's Return to Dreamland", ["SUKE01"], "Plays from the title screen into the first stage of Cookie Country."),

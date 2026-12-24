@@ -11,7 +11,7 @@ with Vulkan, at any resolution and aspect ratio, with the fps unlocked.
 
 ## State
 
-Goes through its warning screens into the opening movie; its controls are not wired yet, so it is not playable yet. It is a work in progress: expect bugs.
+Goes through its warning screens and the opening into the game, where Jimmy walks with the Wii Remote and Nunchuk; the rest is still being tested. It is a work in progress: expect bugs.
 
 ## Playing
 

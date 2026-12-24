@@ -25,7 +25,7 @@ impl Pages<'_> {
             InBackground::Pause => "The game holds still while another window is in use.",
             InBackground::Mute => "The game goes on without its sound while another window is in use.",
         };
-        rows.note(ui, cx, note, color::FAINT);
+        rows.note(ui, cx, note, color::FAINT());
 
         rows.space(8.0);
         rows.heading(ui, cx, "Language");
@@ -40,7 +40,7 @@ impl Pages<'_> {
                 _ => "Japanese",
             };
             page::choice_row(ui, cx, rows, "Game language", "language", &[name], Some(0), false);
-            rows.note(ui, cx, "This version of the game has one language.", color::FAINT);
+            rows.note(ui, cx, "This version of the game has one language.", color::FAINT());
         } else {
             let languages: Vec<Language> = std::iter::once(Language::Automatic).chain(languages.iter().copied()).collect();
             // Automatic says which it comes to here: "Automatic (Español)".
@@ -63,7 +63,7 @@ impl Pages<'_> {
             rows.space(8.0);
             rows.heading(ui, cx, "Start");
             page::switch_row(ui, cx, rows, "Skip opening warnings", "skip_intro", &mut play.skip_intro);
-            rows.note(ui, cx, "The game starts past the Wii Remote strap reminder and its other warnings.", color::FAINT);
+            rows.note(ui, cx, "The game starts past the Wii Remote strap reminder and its other warnings.", color::FAINT());
             let skip = play.skip_intro;
             host.next_start(ui, cx, rows, |r| r.play.skip_intro != skip, "This changes the next time the game starts.");
         }
@@ -76,15 +76,15 @@ impl Pages<'_> {
         if let Some(i) = page::choice_row(ui, cx, rows, "Text speed", "text_speed", &labels, current, true) {
             play.text_speed = speeds[i];
         }
-        rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT);
+        rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT());
 
         rows.space(8.0);
         rows.heading(ui, cx, "Discord");
         page::switch_row(ui, cx, rows, "Discord status", "discord_status", &mut play.discord_status);
         if sb4_presence::Presence::available() {
-            rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT);
+            rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT());
         } else {
-            rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT);
+            rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT());
         }
 
         rows.space(8.0);
@@ -97,8 +97,8 @@ impl Pages<'_> {
         }
         self.fast_forward_input(ui, cx, rows, host, CaptureKind::Keyboard);
         self.fast_forward_input(ui, cx, rows, host, CaptureKind::Gamepad);
-        rows.note(ui, cx, "Held, the game runs that much faster: through cutscenes, text and anything else.", color::FAINT);
-        rows.note(ui, cx, "In a headset, hold the left controller's stick down.", color::FAINT);
+        rows.note(ui, cx, "Held, the game runs that much faster: through cutscenes, text and anything else.", color::FAINT());
+        rows.note(ui, cx, "In a headset, hold the left controller's stick down.", color::FAINT());
     }
 
     /// A row with the fast-forward input of one device: a click (or Select) asks for another,

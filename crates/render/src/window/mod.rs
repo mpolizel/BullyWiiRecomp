@@ -547,6 +547,7 @@ impl Menu {
             Some(f) => sb4_look::assets::ThemeOverrides::load(&f.with_file_name(sb4_look::assets::THEME_FILE_NAME)),
             None => sb4_look::assets::ThemeOverrides::default(),
         };
+        crate::settings_menu::set_name(&options.title);
         let look = LookFiles { files: options.game_files.clone(), hd_pack: options.settings.hd_pack.clone(), overrides };
         // The VR page is for the headset alone. Development aid, `SB4_VR_MENU`: the menu as
         // the headset has it, without one, and open from the start, to see it in frame dumps.
@@ -2253,7 +2254,9 @@ impl App {
     }
 
     fn count_shown(&mut self) {
-        self.shown += 1;
+        // (Only what reached the screen: a turn of the loop that handed nothing over, or a
+        // picture that took the place of one not yet seen, is no frame more.)
+        self.shown += self.renderer.take_seen();
         if let Some((last, times)) = &mut self.intervals {
             times.push(last.elapsed().as_secs_f32() * 1000.0);
             *last = Instant::now();

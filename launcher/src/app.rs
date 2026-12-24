@@ -1238,7 +1238,7 @@ pub fn draw_frame(ctx: &egui::Context, state: &mut State, cx: &Cx) {
             let since = (cx.time - state.screen_changed) as f32;
             if since < 0.25 && state.screen_changed > 0.0 && !state.game_running {
                 let alpha = (1.0 - since / 0.25) * 0.5;
-                cx.theme.fill(ui.painter(), area, fade(color::NIGHT_BOTTOM, alpha));
+                cx.theme.fill(ui.painter(), area, fade(color::NIGHT_BOTTOM(), alpha));
             }
             // macOS draws its own edge and resizes from it.
             if !cfg!(target_os = "macos") {
@@ -1303,7 +1303,7 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
         Align2::LEFT_CENTER,
         LAUNCHER_NAME,
         17.0 * s,
-        Ink::plain(color::SKY_DIM).shadowed(Color32::from_black_alpha(100)),
+        Ink::plain(color::SKY_DIM()).shadowed(Color32::from_black_alpha(100)),
     );
 
     let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -1344,7 +1344,7 @@ fn title_strip(ui: &egui::Ui, cx: &Cx, state: &mut State, strip: Rect) {
             * if hot { 1.15 } else { 1.0 };
         let mark = Rect::from_center_size(rect.center(), vec2(side, side));
         let tint = match (hot, danger) {
-            (false, _) => color::SKY_DIM,
+            (false, _) => color::SKY_DIM(),
             (true, false) => Color32::WHITE,
             (true, true) => Color32::from_rgb(255, 96, 80),
         };
@@ -1991,7 +1991,7 @@ fn round_window(cc: &eframe::CreationContext<'_>) {
     };
     let hwnd = win32.hwnd.get() as HWND;
     let corner = DWMWCP_ROUND;
-    let [r, g, b, _] = color::WINDOW_EDGE.to_array();
+    let [r, g, b, _] = color::WINDOW_EDGE().to_array();
     // COLORREF: 0x00BBGGRR.
     let border: u32 = r as u32 | (g as u32) << 8 | (b as u32) << 16;
     let margins = MARGINS {
@@ -2232,7 +2232,7 @@ fn window_border(ui: &egui::Ui, cx: &Cx) {
     }
     let screen = ui.ctx().screen_rect();
     let width = (2.0 * cx.s).max(1.5);
-    cx.theme.outline(ui.painter(), screen, width, color::WINDOW_EDGE);
+    cx.theme.outline(ui.painter(), screen, width, color::WINDOW_EDGE());
 }
 
 /// The window's edges and corners, which resize it (while it is not maximised).

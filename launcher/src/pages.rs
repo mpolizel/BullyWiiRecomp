@@ -87,7 +87,7 @@ impl State {
                 pos2(near.min(far), kicker.center().y - 2.0 * s),
                 pos2(near.max(far), kicker.center().y + 2.0 * s),
             );
-            cx.theme.dotted_line(painter, rule, color::RULE, color::RULE);
+            cx.theme.dotted_line(painter, rule, color::RULE(), color::RULE());
         }
 
         let title = cx.theme.game_title.as_deref().unwrap_or(APP_NAME);
@@ -141,7 +141,7 @@ impl State {
             Align2::LEFT_CENTER,
             &format!("{LAUNCHER_NAME} v{}", env!("CARGO_PKG_VERSION")),
             SMALL * s,
-            Ink::plain(color::FAINT),
+            Ink::plain(color::FAINT()),
         );
         // The game's own A and B button pictures, with what they do here.
         let hints: &[(char, &str)] = match (self.screen, self.focus) {
@@ -295,34 +295,34 @@ impl State {
         if self.checks.ready() {
             // The version the files are of: the one that will be played.
             let region = self.files_version.unwrap_or_default();
-            lines.push((color::PLATE_TEXT, format!("Installed - {}", region.name())));
+            lines.push((color::PLATE_TEXT(), format!("Installed - {}", region.name())));
         } else {
-            lines.push((color::ORANGE_DEEP, "Game files needed".to_string()));
+            lines.push((color::ORANGE_DEEP(), "Game files needed".to_string()));
         }
         if !self.game_built {
             let exe = crate::state::game_exe_name();
-            lines.push((color::ORANGE_DEEP, format!("{exe} not found")));
+            lines.push((color::ORANGE_DEEP(), format!("{exe} not found")));
         }
         // The program is of another version than the files: the plate says so, and Play asks.
         if self.version_mismatch().is_some()
             && matches!(self.updates.change.status, crate::updates::change::Status::Idle | crate::updates::change::Status::Done { .. })
         {
-            lines.push((color::ORANGE_DEEP, "Game built for another version: Play changes it".to_string()));
+            lines.push((color::ORANGE_DEEP(), "Game built for another version: Play changes it".to_string()));
         }
         if self.settings.graphics.hd_textures && self.hd_pack.is_none() {
-            lines.push((color::ORANGE_DEEP, "HD textures not built".to_string()));
+            lines.push((color::ORANGE_DEEP(), "HD textures not built".to_string()));
         }
         if self.look_loading {
-            lines.push((color::PLATE_TEXT, "Reading your game files...".to_string()));
+            lines.push((color::PLATE_TEXT(), "Reading your game files...".to_string()));
         }
         if let Some((problem, text)) = self.updates.home_line(cx.time) {
-            lines.push((if problem { color::ORANGE_DEEP } else { color::PLATE_TEXT }, text));
+            lines.push((if problem { color::ORANGE_DEEP() } else { color::PLATE_TEXT() }, text));
         }
         if !self.settings.launcher.mute_music
             && let Some(track) = self.now_playing(cx)
         {
             let note = cx.theme.note.map(|c| format!("{c} ")).unwrap_or_default();
-            lines.push((color::PLATE_TEXT, format!("{note}{track}")));
+            lines.push((color::PLATE_TEXT(), format!("{note}{track}")));
         }
 
         let size = 17.0 * s;
@@ -442,7 +442,7 @@ impl State {
                 ui,
                 cx,
                 "An extracted game folder, or a disc image to extract one from (with its key file, for a .wbfs or .iso).",
-                color::DIM,
+                color::DIM(),
             );
             // Where the program is built for another version than the files are: said first, where
             // the files are chosen.
@@ -475,14 +475,14 @@ impl State {
                 } else {
                     format!("Extracting the game from your disc image: {done} of {total} files")
                 };
-                rows.note(ui, cx, &text, color::ACCENT);
-                rows.note(ui, cx, &format!("Into {}", job.dest.display()), color::FAINT);
+                rows.note(ui, cx, &text, color::ACCENT());
+                rows.note(ui, cx, &format!("Into {}", job.dest.display()), color::FAINT());
             } else if state.can_extract_now() {
                 rows.note(
                     ui,
                     cx,
                     "The game plays from a folder: choose Extract Disc to copy it out of the disc image into one beside the launcher (about 1.3 GB).",
-                    color::ACCENT,
+                    color::ACCENT(),
                 );
             }
 
@@ -493,18 +493,18 @@ impl State {
                     ui,
                     cx,
                     "Reading fonts, pictures, sounds and music...",
-                    color::ACCENT,
+                    color::ACCENT(),
                 );
             } else {
                 rows.note(
                     ui,
                     cx,
                     "Everything you see and hear here comes from your game files:",
-                    color::GOOD,
+                    color::GOOD(),
                 );
             }
             for note in &cx.theme.notes {
-                rows.note(ui, cx, &format!("  {note}"), color::FAINT);
+                rows.note(ui, cx, &format!("  {note}"), color::FAINT());
             }
 
             rows.space(8.0);
@@ -518,7 +518,7 @@ impl State {
                 ))
             };
             rows.status(ui, cx, &check);
-            rows.note(ui, cx, &format!("Settings file: {}", state.settings_path.display()), color::FAINT);
+            rows.note(ui, cx, &format!("Settings file: {}", state.settings_path.display()), color::FAINT());
             if !save_first {
                 rows.space(12.0);
                 state.save_data_section(ui, cx, rows);
@@ -559,7 +559,7 @@ impl State {
             widgets::focus_band(ui, cx, block);
         }
 
-        widgets::left_ink(ui, cx, title, label, TEXT * s, Ink::plain(color::CHOSEN));
+        widgets::left_ink(ui, cx, title, label, TEXT * s, Ink::plain(color::CHOSEN()));
         let clear = Rect::from_min_max(pos2(strip.right() - 92.0 * s, strip.top()), strip.max);
         let browse = Rect::from_min_max(
             pos2(clear.left() - 8.0 * s - 122.0 * s, strip.top()),
@@ -792,7 +792,7 @@ impl State {
                     ui,
                     cx,
                     "No music was found in your game files.",
-                    color::FAINT,
+                    color::FAINT(),
                 );
                 return;
             }
@@ -829,7 +829,7 @@ impl State {
                             Align2::CENTER_CENTER,
                             &note.to_string(),
                             TEXT * 1.15 * s,
-                            color::ACCENT,
+                            color::ACCENT(),
                         );
                     }
                 }
@@ -841,18 +841,18 @@ impl State {
                     Align2::RIGHT_CENTER,
                     &(i + 1).to_string(),
                     TEXT * s,
-                    if playable { color::DIM } else { color::FAINT },
+                    if playable { color::DIM() } else { color::FAINT() },
                 );
                 let text_rect = Rect::from_min_max(
                     pos2(rect.left() + 78.0 * s, rect.top()),
                     pos2(rect.right() - 8.0 * s, rect.bottom()),
                 );
                 let ink = if current {
-                    Ink::plain(color::CHOSEN)
+                    Ink::plain(color::CHOSEN())
                 } else if playable {
-                    Ink::plain(color::TEXT)
+                    Ink::plain(color::TEXT())
                 } else {
-                    Ink::plain(color::FAINT)
+                    Ink::plain(color::FAINT())
                 };
                 widgets::left_ink(ui, cx, text_rect, &track.name, TEXT * 1.05 * s, ink);
                 let pressed = rows.keys().is_some_and(|k| k.select);

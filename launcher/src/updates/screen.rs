@@ -207,21 +207,21 @@ impl State {
             None if u.can_update() => ("Not known".to_string(), "Not known".to_string()),
             None => (format!("v{}", env!("CARGO_PKG_VERSION")), "Not known: not in a checkout".to_string()),
         };
-        pair(ui, cx, rows, "Version", &version, color::TEXT);
+        pair(ui, cx, rows, "Version", &version, color::TEXT());
         if u.by_setup {
             // A copy the setup program made is of a release, and has no commit to name.
-            pair(ui, cx, rows, "Installed by", "FaceShip's setup program", color::TEXT);
+            pair(ui, cx, rows, "Installed by", "FaceShip's setup program", color::TEXT());
         } else {
-            pair(ui, cx, rows, "Commit", &commit, color::TEXT);
+            pair(ui, cx, rows, "Commit", &commit, color::TEXT());
         }
         rows.space(8.0);
         self.version_rows(ui, cx, rows);
 
         rows.heading(ui, cx, "State");
         if let Err(error) = &u.checkout {
-            wrapped(ui, cx, rows, &error.plain(), color::TEXT);
+            wrapped(ui, cx, rows, &error.plain(), color::TEXT());
             if error.is_permanent() && *error != UpdateError::ByRecompLauncher {
-                wrapped(ui, cx, rows, "Build the project from its checkout, or get a new copy of the launcher, to use updates.", color::DIM);
+                wrapped(ui, cx, rows, "Build the project from its checkout, or get a new copy of the launcher, to use updates.", color::DIM());
             }
         } else {
             self.status_rows(ui, cx, rows);
@@ -230,46 +230,46 @@ impl State {
 
         rows.heading(ui, cx, "Settings");
         let settings = &self.settings.updates;
-        pair(ui, cx, rows, "Check at start", on_off(settings.check_at_start), color::TEXT);
-        pair(ui, cx, rows, "Install by itself", on_off(settings.install_by_itself), color::TEXT);
-        pair(ui, cx, rows, "Follow", settings.follow.label(), color::TEXT);
+        pair(ui, cx, rows, "Check at start", on_off(settings.check_at_start), color::TEXT());
+        pair(ui, cx, rows, "Install by itself", on_off(settings.install_by_itself), color::TEXT());
+        pair(ui, cx, rows, "Follow", settings.follow.label(), color::TEXT());
         let follow = match settings.follow {
             UpdateFollow::Releases => "Only numbered releases are offered.",
             // (A setup program is made for a release only.)
             UpdateFollow::Nightly if u.by_setup => "This copy was made by the setup program, which updates it: only numbered releases are offered here. The newest work before a release needs a git checkout.",
             UpdateFollow::Nightly => "The newest work is offered as soon as it lands, before it is in a release.",
         };
-        wrapped(ui, cx, rows, follow, color::DIM);
+        wrapped(ui, cx, rows, follow, color::DIM());
         let sent = if u.by_setup {
             "Nothing about you is sent: the launcher only asks GitHub which release is the newest, and downloads that release's setup program from it."
         } else {
             "Nothing about you is sent: the launcher only asks GitHub, through git, which versions exist."
         };
-        wrapped(ui, cx, rows, sent, color::FAINT);
+        wrapped(ui, cx, rows, sent, color::FAINT());
         if u.can_update() {
             rows.space(8.0);
             rows.heading(ui, cx, "What an update builds");
             let wanted = u.wanted();
-            pair(ui, cx, rows, "HD texture pack", on_off(wanted.hd), color::TEXT);
+            pair(ui, cx, rows, "HD texture pack", on_off(wanted.hd), color::TEXT());
             let hd = if wanted.hd {
                 format!("An update makes the HD texture pack too, or finishes it: {HD_TIME}.")
             } else {
                 "An update leaves the HD texture pack alone: one already made stays in use. Turn it on to make it at the next update; a pack left half made is gone on with.".to_string()
             };
-            wrapped(ui, cx, rows, &hd, color::DIM);
+            wrapped(ui, cx, rows, &hd, color::DIM());
             if let Some(row) = self.hd_row() {
                 sb4_look::settings::pack_status_rows(ui, cx, rows, &row);
             }
-            pair(ui, cx, rows, "NVIDIA DLSS", on_off(wanted.dlss), color::TEXT);
+            pair(ui, cx, rows, "NVIDIA DLSS", on_off(wanted.dlss), color::TEXT());
             let dlss = if wanted.dlss {
                 format!("An update fetches NVIDIA's DLSS kit once ({DLSS_DOWNLOAD}): {DLSS_GIVES}, for GeForce RTX cards.")
             } else {
                 format!("An update does not fetch NVIDIA's DLSS kit ({DLSS_DOWNLOAD}: {DLSS_GIVES}, for GeForce RTX cards). A kit already fetched stays in use.")
             };
-            wrapped(ui, cx, rows, &dlss, color::DIM);
-            wrapped(ui, cx, rows, DLSS_NOTICE, color::FAINT);
+            wrapped(ui, cx, rows, &dlss, color::DIM());
+            wrapped(ui, cx, rows, DLSS_NOTICE, color::FAINT());
             if let Some(error) = &u.choices_error {
-                wrapped(ui, cx, rows, error, color::BAD);
+                wrapped(ui, cx, rows, error, color::BAD());
             }
         }
         // A copy the setup program made has no git history to update from, and has the pack all the same.
@@ -284,7 +284,7 @@ impl State {
         if self.kits.as_deref().is_some_and(|k| sb4_hd::kit_fetched(k, "dlss")) {
             rows.space(8.0);
             rows.heading(ui, cx, "Credits");
-            wrapped(ui, cx, rows, CREDIT_DLSS, color::TEXT);
+            wrapped(ui, cx, rows, CREDIT_DLSS, color::TEXT());
         }
     }
 
@@ -293,14 +293,14 @@ impl State {
     pub(crate) fn game_program_version_rows(&self, ui: &Ui, cx: &Cx, rows: &mut Rows) {
         match &self.updates.change.status {
             ChangeStatus::Running { to, progress, quick: false, .. } => {
-                wrapped(ui, cx, rows, &format!("Building the game for {}: step {} of {}: {}", super::change::version_phrase(*to), progress.step.max(1), progress.steps, progress.what), color::ACCENT);
-                wrapped(ui, cx, rows, "The game cannot be played until it is done. The Updates screen shows how far it is.", color::DIM);
+                wrapped(ui, cx, rows, &format!("Building the game for {}: step {} of {}: {}", super::change::version_phrase(*to), progress.step.max(1), progress.steps, progress.what), color::ACCENT());
+                wrapped(ui, cx, rows, "The game cannot be played until it is done. The Updates screen shows how far it is.", color::DIM());
             }
-            ChangeStatus::Running { to, .. } => wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT),
+            ChangeStatus::Running { to, .. } => wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT()),
             ChangeStatus::Failed(failed) => {
-                wrapped(ui, cx, rows, &failed.why, color::BAD);
+                wrapped(ui, cx, rows, &failed.why, color::BAD());
                 if let Some(still) = failed.still {
-                    wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD);
+                    wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD());
                 }
             }
             _ => {}
@@ -309,7 +309,7 @@ impl State {
             && !matches!(self.updates.change.status, ChangeStatus::Running { .. })
         {
             let line = format!("It is built for {}, and your game files are of {}. Play changes it, or choose Change Version.", super::change::version_phrase(program), super::change::version_phrase(files));
-            wrapped(ui, cx, rows, &line, color::ORANGE_DEEP);
+            wrapped(ui, cx, rows, &line, color::ORANGE_DEEP());
         }
     }
 
@@ -322,52 +322,52 @@ impl State {
         }
         rows.heading(ui, cx, "Game version");
         let name = |region: Option<sb4_settings::Region>, none: &str| region.map_or(none.to_string(), |r| r.name().to_string());
-        pair(ui, cx, rows, "Game files", &name(files, "Not known"), color::TEXT);
-        let built_ink = if self.version_mismatch().is_some() { color::ORANGE_DEEP } else { color::TEXT };
+        pair(ui, cx, rows, "Game files", &name(files, "Not known"), color::TEXT());
+        let built_ink = if self.version_mismatch().is_some() { color::ORANGE_DEEP() } else { color::TEXT() };
         pair(ui, cx, rows, "Built for", &name(program, if self.game_built { "Reading..." } else { "Not built" }), built_ink);
         let log = format!("Log: {}", self.updates.files.log.display());
         match &change.status {
             ChangeStatus::Running { to, progress, started, quick } => {
                 if *quick {
-                    wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT);
+                    wrapped(ui, cx, rows, &format!("Putting the game's program for {} in place...", super::change::version_phrase(*to)), color::ACCENT());
                 } else {
-                    pair(ui, cx, rows, "Step", &format!("{} of {}: {}", progress.step.max(1), progress.steps, progress.what), color::TEXT);
+                    pair(ui, cx, rows, "Step", &format!("{} of {}: {}", progress.step.max(1), progress.steps, progress.what), color::TEXT());
                     let bar = rows.strip(16.0);
                     let (track, done) = (bar, Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * progress.fraction(), bar.bottom())));
-                    cx.theme.fill(ui.painter(), track, color::FIELD);
-                    cx.theme.fill(ui.painter(), done, color::CHOSEN);
-                    cx.theme.outline(ui.painter(), track, (1.5 * cx.s).max(1.0), color::FIELD_EDGE);
-                    pair(ui, cx, rows, "Time taken", &duration_words(started.elapsed().as_secs()), color::TEXT);
+                    cx.theme.fill(ui.painter(), track, color::FIELD());
+                    cx.theme.fill(ui.painter(), done, color::CHOSEN());
+                    cx.theme.outline(ui.painter(), track, (1.5 * cx.s).max(1.0), color::FIELD_EDGE());
+                    pair(ui, cx, rows, "Time taken", &duration_words(started.elapsed().as_secs()), color::TEXT());
                     if !progress.news.is_empty() {
                         let strip = rows.strip(22.0);
                         let fitted = cx.theme.fit_unknown(sb4_look::ui::theme::Face::Body, &progress.news, SMALL * cx.s, strip.width());
-                        widgets::left_text(ui, cx, strip, &fitted, SMALL * cx.s, color::FAINT);
+                        widgets::left_text(ui, cx, strip, &fitted, SMALL * cx.s, color::FAINT());
                     }
                     rows.space(4.0);
-                    wrapped(ui, cx, rows, "The game cannot be played until this is done, which takes some minutes the first time for each version. Closing the launcher stops it; the game's program stays as it was.", color::DIM);
-                    wrapped(ui, cx, rows, &log, color::FAINT);
+                    wrapped(ui, cx, rows, "The game cannot be played until this is done, which takes some minutes the first time for each version. Closing the launcher stops it; the game's program stays as it was.", color::DIM());
+                    wrapped(ui, cx, rows, &log, color::FAINT());
                 }
             }
             ChangeStatus::Failed(failed) => {
-                wrapped(ui, cx, rows, &failed.why, color::BAD);
+                wrapped(ui, cx, rows, &failed.why, color::BAD());
                 match failed.still {
-                    Some(still) => wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD),
-                    None => wrapped(ui, cx, rows, "The game's program could not be read: build the game again.", color::BAD),
+                    Some(still) => wrapped(ui, cx, rows, &format!("The game's program is still there, and built for {}.", super::change::version_phrase(still)), color::GOOD()),
+                    None => wrapped(ui, cx, rows, "The game's program could not be read: build the game again.", color::BAD()),
                 }
                 if failed.log {
-                    wrapped(ui, cx, rows, &log, color::FAINT);
+                    wrapped(ui, cx, rows, &log, color::FAINT());
                 }
             }
             ChangeStatus::Done { to, seconds, quick } => {
-                pair(ui, cx, rows, "Changed to", to.name(), color::GOOD);
+                pair(ui, cx, rows, "Changed to", to.name(), color::GOOD());
                 if !quick {
-                    pair(ui, cx, rows, "Time taken", &duration_words(*seconds), color::TEXT);
+                    pair(ui, cx, rows, "Time taken", &duration_words(*seconds), color::TEXT());
                 }
             }
             ChangeStatus::Idle => {
                 if let Some((files, program)) = self.version_mismatch() {
                     let line = format!("Your game files are of {}, and the game was built for {}. Play asks to change it, or choose Change Version.", super::change::version_phrase(files), super::change::version_phrase(program));
-                    wrapped(ui, cx, rows, &line, color::TEXT);
+                    wrapped(ui, cx, rows, &line, color::TEXT());
                 }
             }
         }
@@ -380,36 +380,36 @@ impl State {
         match &u.status {
             Status::Idle => {
                 if let Some(error) = &u.unread {
-                    wrapped(ui, cx, rows, &error.plain(), color::BAD);
+                    wrapped(ui, cx, rows, &error.plain(), color::BAD());
                 }
-                wrapped(ui, cx, rows, "Not checked yet. Choose Check Now.", color::DIM);
+                wrapped(ui, cx, rows, "Not checked yet. Choose Check Now.", color::DIM());
             }
-            Status::GoingBack => wrapped(ui, cx, rows, "Putting the version from before back...", color::ACCENT),
-            Status::Checking => wrapped(ui, cx, rows, "Asking GitHub which versions there are...", color::ACCENT),
+            Status::GoingBack => wrapped(ui, cx, rows, "Putting the version from before back...", color::ACCENT()),
+            Status::Checking => wrapped(ui, cx, rows, "Asking GitHub which versions there are...", color::ACCENT()),
             Status::Checked(c) => {
                 let ago = SystemTime::now().duration_since(c.when).unwrap_or(Duration::ZERO).as_secs();
                 match &c.found {
                     Found::UpToDate => {
-                        pair(ui, cx, rows, "Up to date", &format!("checked {}", ago_words(ago)), color::GOOD);
+                        pair(ui, cx, rows, "Up to date", &format!("checked {}", ago_words(ago)), color::GOOD());
                     }
                     Found::NoRelease => {
-                        wrapped(ui, cx, rows, "No release has been published yet.", color::TEXT);
-                        wrapped(ui, cx, rows, &format!("Checked {}. Nothing to install: the launcher will offer the first one when it comes.", ago_words(ago)), color::DIM);
+                        wrapped(ui, cx, rows, "No release has been published yet.", color::TEXT());
+                        wrapped(ui, cx, rows, &format!("Checked {}. Nothing to install: the launcher will offer the first one when it comes.", ago_words(ago)), color::DIM());
                     }
                     Found::Release { release, notes } => {
-                        pair(ui, cx, rows, "New release", &release.tag, color::ACCENT);
-                        pair(ui, cx, rows, "Checked", &ago_words(ago), color::DIM);
+                        pair(ui, cx, rows, "New release", &release.tag, color::ACCENT());
+                        pair(ui, cx, rows, "Checked", &ago_words(ago), color::DIM());
                         if !notes.is_empty() {
                             rows.space(4.0);
                             for line in notes.iter().take(14) {
                                 if line.is_empty() {
                                     rows.space(6.0);
                                 } else {
-                                    wrapped(ui, cx, rows, line, color::TEXT);
+                                    wrapped(ui, cx, rows, line, color::TEXT());
                                 }
                             }
                             if notes.len() > 14 {
-                                wrapped(ui, cx, rows, "...", color::DIM);
+                                wrapped(ui, cx, rows, "...", color::DIM());
                             }
                         }
                         self.install_hint(ui, cx, rows);
@@ -419,78 +419,78 @@ impl State {
                             1 => "1 change on the main branch".to_string(),
                             count => format!("{count} changes on the main branch"),
                         };
-                        pair(ui, cx, rows, "New", &new, color::ACCENT);
-                        pair(ui, cx, rows, "Checked", &ago_words(ago), color::DIM);
+                        pair(ui, cx, rows, "New", &new, color::ACCENT());
+                        pair(ui, cx, rows, "Checked", &ago_words(ago), color::DIM());
                         rows.space(4.0);
                         for line in subjects {
-                            wrapped(ui, cx, rows, &format!("- {line}"), color::TEXT);
+                            wrapped(ui, cx, rows, &format!("- {line}"), color::TEXT());
                         }
                         if *more > 0 {
-                            wrapped(ui, cx, rows, &format!("and {more} more"), color::DIM);
+                            wrapped(ui, cx, rows, &format!("and {more} more"), color::DIM());
                         }
                         self.install_hint(ui, cx, rows);
                     }
                 }
             }
             Status::CheckFailed(error) => {
-                wrapped(ui, cx, rows, &error.plain(), color::BAD);
+                wrapped(ui, cx, rows, &error.plain(), color::BAD());
                 if !error.is_permanent() {
-                    wrapped(ui, cx, rows, "Nothing was changed.", color::DIM);
+                    wrapped(ui, cx, rows, "Nothing was changed.", color::DIM());
                 }
             }
             Status::Updating { progress, started } => {
-                pair(ui, cx, rows, "Step", &format!("{} of {}: {}", progress.step.max(1), progress.steps, progress.what), color::TEXT);
+                pair(ui, cx, rows, "Step", &format!("{} of {}: {}", progress.step.max(1), progress.steps, progress.what), color::TEXT());
                 let bar = rows.strip(16.0);
                 let (track, done) = (bar, Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * progress.fraction(), bar.bottom())));
-                cx.theme.fill(ui.painter(), track, color::FIELD);
-                cx.theme.fill(ui.painter(), done, color::CHOSEN);
-                cx.theme.outline(ui.painter(), track, (1.5 * cx.s).max(1.0), color::FIELD_EDGE);
-                pair(ui, cx, rows, "Time taken", &duration_words(started.elapsed().as_secs()), color::TEXT);
+                cx.theme.fill(ui.painter(), track, color::FIELD());
+                cx.theme.fill(ui.painter(), done, color::CHOSEN());
+                cx.theme.outline(ui.painter(), track, (1.5 * cx.s).max(1.0), color::FIELD_EDGE());
+                pair(ui, cx, rows, "Time taken", &duration_words(started.elapsed().as_secs()), color::TEXT());
                 if !progress.news.is_empty() {
                     let strip = rows.strip(22.0);
                     // The build's own output, of any length: cut in the middle where too long.
                     let fitted = cx.theme.fit_unknown(sb4_look::ui::theme::Face::Body, &progress.news, SMALL * cx.s, strip.width());
-                    widgets::left_text(ui, cx, strip, &fitted, SMALL * cx.s, color::FAINT);
+                    widgets::left_text(ui, cx, strip, &fitted, SMALL * cx.s, color::FAINT());
                 }
                 rows.space(4.0);
-                wrapped(ui, cx, rows, "You can keep playing meanwhile: Play uses the old game until the new one is ready. Closing the launcher stops the update, and the next start can go on or go back.", color::DIM);
-                wrapped(ui, cx, rows, &log, color::FAINT);
+                wrapped(ui, cx, rows, "You can keep playing meanwhile: Play uses the old game until the new one is ready. Closing the launcher stops the update, and the next start can go on or go back.", color::DIM());
+                wrapped(ui, cx, rows, &log, color::FAINT());
             }
             Status::Done(done) => {
-                pair(ui, cx, rows, "Updated to", &done.label, color::GOOD);
-                pair(ui, cx, rows, "Time taken", &duration_words(done.seconds), color::TEXT);
+                pair(ui, cx, rows, "Updated to", &done.label, color::GOOD());
+                pair(ui, cx, rows, "Time taken", &duration_words(done.seconds), color::TEXT());
                 rows.space(4.0);
                 match u.restart_at {
                     Some(at) => {
                         let left = (at - cx.time).ceil().max(0.0) as u32;
-                        wrapped(ui, cx, rows, &format!("Restarting in {left} s."), color::ACCENT);
+                        wrapped(ui, cx, rows, &format!("Restarting in {left} s."), color::ACCENT());
                     }
-                    None => wrapped(ui, cx, rows, "Restart the launcher to use the new version.", color::TEXT),
+                    None => wrapped(ui, cx, rows, "Restart the launcher to use the new version.", color::TEXT()),
                 }
                 if let Some(note) = &done.note {
-                    wrapped(ui, cx, rows, note, color::ORANGE_DEEP);
+                    wrapped(ui, cx, rows, note, color::ORANGE_DEEP());
                 }
             }
             Status::Failed(failure) => {
-                wrapped(ui, cx, rows, &failure.error.plain(), color::BAD);
+                wrapped(ui, cx, rows, &failure.error.plain(), color::BAD());
                 match &failure.back {
-                    Back::Done => wrapped(ui, cx, rows, "The old version is still here and works.", color::GOOD),
-                    Back::NotNeeded => wrapped(ui, cx, rows, "Nothing was changed.", color::DIM),
-                    Back::Failed(why) => wrapped(ui, cx, rows, &format!("Going back to the old version did not work by itself: {why} The next start of the launcher offers to go on or go back."), color::BAD),
+                    Back::Done => wrapped(ui, cx, rows, "The old version is still here and works.", color::GOOD()),
+                    Back::NotNeeded => wrapped(ui, cx, rows, "Nothing was changed.", color::DIM()),
+                    Back::Failed(why) => wrapped(ui, cx, rows, &format!("Going back to the old version did not work by itself: {why} The next start of the launcher offers to go on or go back."), color::BAD()),
                 }
                 if matches!(failure.error, UpdateError::Build { .. }) || matches!(failure.back, Back::Failed(_)) {
-                    wrapped(ui, cx, rows, &log, color::FAINT);
+                    wrapped(ui, cx, rows, &log, color::FAINT());
                 }
             }
             Status::Interrupted(saved) => {
-                pair(ui, cx, rows, "Broken off", &format!("an update to {}", saved.label()), color::ORANGE_DEEP);
+                pair(ui, cx, rows, "Broken off", &format!("an update to {}", saved.label()), color::ORANGE_DEEP());
                 let back = if u.by_setup {
                     // (The setup program had written the new source already; there is no older one to put back.)
                     "Go Back puts the programs from before back; the new source stays, and the next update builds it."
                 } else {
                     "Go Back puts the version from before back."
                 };
-                wrapped(ui, cx, rows, &format!("The launcher was closed while it was being installed. Continue Update carries on from there; {back}"), color::TEXT);
+                wrapped(ui, cx, rows, &format!("The launcher was closed while it was being installed. Continue Update carries on from there; {back}"), color::TEXT());
             }
         }
     }
@@ -516,7 +516,7 @@ impl State {
         } else {
             format!("Choose Update Now to install it. It is built on this {computer} from your own game files, which takes a while, and you can keep playing meanwhile.")
         };
-        wrapped(ui, cx, rows, &text, color::DIM);
+        wrapped(ui, cx, rows, &text, color::DIM());
     }
 
     /// The questions asked over every screen: closing while an update runs, and the restart that
@@ -631,7 +631,7 @@ fn pair(ui: &Ui, cx: &Cx, rows: &mut Rows, label: &str, value: &str, ink: Color3
     let s = cx.s;
     let strip = rows.strip(26.0);
     let split = strip.left() + strip.width() * 0.34;
-    widgets::left_text(ui, cx, Rect::from_min_max(strip.min, pos2(split - 10.0 * s, strip.bottom())), label, SMALL * s, color::DIM);
+    widgets::left_text(ui, cx, Rect::from_min_max(strip.min, pos2(split - 10.0 * s, strip.bottom())), label, SMALL * s, color::DIM());
     widgets::left_text(ui, cx, Rect::from_min_max(pos2(split, strip.top()), strip.max), value, TEXT * s, ink);
 }
 

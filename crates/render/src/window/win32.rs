@@ -714,7 +714,7 @@ impl Display {
 fn accent(hwnd: HWND) {
     let corner = DWMWCP_ROUND;
     // COLORREF: 0x00BBGGRR.
-    let [r, g, b, _] = sb4_look::ui::color::WINDOW_EDGE.to_array();
+    let [r, g, b, _] = sb4_look::ui::color::WINDOW_EDGE().to_array();
     let border = u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
     // SAFETY: `hwnd` is this window's live handle; each attribute is passed with its own size.
     unsafe {

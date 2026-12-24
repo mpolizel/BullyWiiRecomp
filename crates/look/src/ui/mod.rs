@@ -34,55 +34,154 @@ impl Sounds for Silent {
     fn play(&self, _sound: &Sound, _level: f32) {}
 }
 
-/// Colours used to tint the game's pieces. The pieces themselves (frames, fills, marks) come
-/// from the game files; these only say what colour each is drawn in. They follow the game's
-/// title screen: deep night blue, with the gold and orange of its logo.
+/// Colours used to tint the pieces. The pieces themselves (frames, fills, marks) come from the
+/// game files, or from the engine (`crate::neutral`); these only say what colour each is drawn
+/// in. Two palettes: Galaxy's, after its title screen (deep night blue, with the gold and orange
+/// of its logo), for a game that gives Galaxy's pieces; and the Wii's, after the console's own
+/// menus (white and light grey, its light blue, dark grey letters), for every other game.
+#[allow(non_snake_case)]
 pub mod color {
     use egui::Color32;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    pub const TEXT: Color32 = Color32::from_rgb(44, 46, 54);
-    pub const DIM: Color32 = Color32::from_rgb(96, 104, 120);
-    pub const FAINT: Color32 = Color32::from_rgb(156, 162, 174);
-    /// The logo's gold, and the orange of its "2".
-    pub const GOLD: Color32 = Color32::from_rgb(255, 216, 72);
-    pub const ORANGE: Color32 = Color32::from_rgb(255, 140, 26);
-    pub const ORANGE_DEEP: Color32 = Color32::from_rgb(226, 78, 14);
-    /// The line round a window: the blue of the first world's sky as the title strip shows it,
-    /// a little lighter so the edge can be told from a dark desktop.
-    pub const WINDOW_EDGE: Color32 = Color32::from_rgb(66, 98, 178);
-    pub const ACCENT: Color32 = CHOSEN;
-    pub const ON_ACCENT: Color32 = Color32::WHITE;
-    pub const GOOD: Color32 = Color32::from_rgb(16, 160, 96);
-    pub const WARN: Color32 = Color32::from_rgb(226, 120, 14);
-    pub const BAD: Color32 = Color32::from_rgb(230, 90, 90);
-    /// Dark edges around text.
-    pub const INK: Color32 = Color32::from_rgb(12, 10, 34);
-    /// The night-blue insides of panels, top and bottom.
-    pub const NIGHT_TOP: Color32 = Color32::from_rgb(26, 38, 104);
-    pub const NIGHT_BOTTOM: Color32 = Color32::from_rgb(9, 13, 46);
-    /// Thin rules.
-    pub const LINE: Color32 = Color32::from_rgba_premultiplied(70, 86, 150, 150);
-    /// The inside of a panel, at its top and at its bottom.
-    pub const PANEL_TOP: Color32 = Color32::from_rgb(250, 250, 250);
-    pub const PANEL: Color32 = Color32::from_rgb(232, 237, 243);
-    /// A field inside a panel, its edge, and both under the pointer.
-    pub const FIELD: Color32 = Color32::from_rgb(218, 226, 236);
-    pub const FIELD_EDGE: Color32 = Color32::from_rgb(176, 190, 208);
-    pub const FIELD_HOT: Color32 = Color32::from_rgb(196, 234, 242);
-    /// What is chosen: a setting's value, the menu bar.
-    pub const CHOSEN: Color32 = Color32::from_rgb(0, 180, 180);
-    /// The grey the game letters its white buttons in.
-    pub const BUTTON_TEXT: Color32 = Color32::from_rgb(80, 80, 80);
-    /// The slate the game letters its white information windows in.
-    pub const PLATE_TEXT: Color32 = Color32::from_rgb(70, 80, 110);
-    /// The cyan the game lights a pointed-at button with.
-    pub const SHINE: Color32 = Color32::from_rgb(0, 255, 255);
-    /// The grey of the game's dotted rules.
-    pub const RULE: Color32 = Color32::from_rgb(200, 200, 200);
-    /// Quiet lettering over the sky.
-    pub const SKY_DIM: Color32 = Color32::from_rgb(194, 202, 228);
-    /// The dark fade behind the menu column.
-    pub const SHADE: Color32 = Color32::from_rgb(0, 13, 46);
+    const GALAXY: [Color32; 28] = [
+        Color32::from_rgb(44, 46, 54),
+        Color32::from_rgb(96, 104, 120),
+        Color32::from_rgb(156, 162, 174),
+        Color32::from_rgb(255, 216, 72),
+        Color32::from_rgb(255, 140, 26),
+        Color32::from_rgb(226, 78, 14),
+        Color32::from_rgb(66, 98, 178),
+        Color32::from_rgb(0, 180, 180),
+        Color32::from_rgb(255, 255, 255),
+        Color32::from_rgb(16, 160, 96),
+        Color32::from_rgb(226, 120, 14),
+        Color32::from_rgb(230, 90, 90),
+        Color32::from_rgb(12, 10, 34),
+        Color32::from_rgb(26, 38, 104),
+        Color32::from_rgb(9, 13, 46),
+        Color32::from_rgba_premultiplied(70, 86, 150, 150),
+        Color32::from_rgb(250, 250, 250),
+        Color32::from_rgb(232, 237, 243),
+        Color32::from_rgb(218, 226, 236),
+        Color32::from_rgb(176, 190, 208),
+        Color32::from_rgb(196, 234, 242),
+        Color32::from_rgb(0, 180, 180),
+        Color32::from_rgb(80, 80, 80),
+        Color32::from_rgb(70, 80, 110),
+        Color32::from_rgb(0, 255, 255),
+        Color32::from_rgb(200, 200, 200),
+        Color32::from_rgb(194, 202, 228),
+        Color32::from_rgb(0, 13, 46),
+    ];
+    /// Galaxy's, for the engine's own font: its thin letters need the dim and faint greys
+    /// darker than Galaxy's edged ones do, over the white panels.
+    const ENGINE: [Color32; 28] = {
+        let mut colors = GALAXY;
+        colors[1] = Color32::from_rgb(62, 68, 82);
+        colors[2] = Color32::from_rgb(104, 110, 124);
+        colors
+    };
+
+    static ENGINE_FONT: AtomicBool = AtomicBool::new(false);
+
+    /// The menu writes with the engine's own font (`true`) or the game's.
+    pub fn use_engine_font(on: bool) {
+        ENGINE_FONT.store(on, Ordering::Relaxed);
+    }
+
+    pub fn engine_font() -> bool {
+        ENGINE_FONT.load(Ordering::Relaxed)
+    }
+
+    fn current() -> &'static [Color32; 28] {
+        if engine_font() { &ENGINE } else { &GALAXY }
+    }
+
+    pub fn TEXT() -> Color32 {
+        current()[0]
+    }
+    pub fn DIM() -> Color32 {
+        current()[1]
+    }
+    pub fn FAINT() -> Color32 {
+        current()[2]
+    }
+    pub fn GOLD() -> Color32 {
+        current()[3]
+    }
+    pub fn ORANGE() -> Color32 {
+        current()[4]
+    }
+    pub fn ORANGE_DEEP() -> Color32 {
+        current()[5]
+    }
+    pub fn WINDOW_EDGE() -> Color32 {
+        current()[6]
+    }
+    pub fn ACCENT() -> Color32 {
+        current()[7]
+    }
+    pub fn ON_ACCENT() -> Color32 {
+        current()[8]
+    }
+    pub fn GOOD() -> Color32 {
+        current()[9]
+    }
+    pub fn WARN() -> Color32 {
+        current()[10]
+    }
+    pub fn BAD() -> Color32 {
+        current()[11]
+    }
+    pub fn INK() -> Color32 {
+        current()[12]
+    }
+    pub fn NIGHT_TOP() -> Color32 {
+        current()[13]
+    }
+    pub fn NIGHT_BOTTOM() -> Color32 {
+        current()[14]
+    }
+    pub fn LINE() -> Color32 {
+        current()[15]
+    }
+    pub fn PANEL_TOP() -> Color32 {
+        current()[16]
+    }
+    pub fn PANEL() -> Color32 {
+        current()[17]
+    }
+    pub fn FIELD() -> Color32 {
+        current()[18]
+    }
+    pub fn FIELD_EDGE() -> Color32 {
+        current()[19]
+    }
+    pub fn FIELD_HOT() -> Color32 {
+        current()[20]
+    }
+    pub fn CHOSEN() -> Color32 {
+        current()[21]
+    }
+    pub fn BUTTON_TEXT() -> Color32 {
+        current()[22]
+    }
+    pub fn PLATE_TEXT() -> Color32 {
+        current()[23]
+    }
+    pub fn SHINE() -> Color32 {
+        current()[24]
+    }
+    pub fn RULE() -> Color32 {
+        current()[25]
+    }
+    pub fn SKY_DIM() -> Color32 {
+        current()[26]
+    }
+    pub fn SHADE() -> Color32 {
+        current()[27]
+    }
 }
 
 /// Blends `a` towards `b` by `t` (0.0 to 1.0), channel by channel.
@@ -307,8 +406,8 @@ impl Cx<'_> {
         BoxStyle {
             kind: BoxKind::Window,
             rim: Color32::WHITE,
-            top: color::CHOSEN,
-            bottom: color::CHOSEN,
+            top: color::CHOSEN(),
+            bottom: color::CHOSEN(),
             edge: Color32::TRANSPARENT,
             shine: Color32::TRANSPARENT,
             shadow: Color32::from_black_alpha(100),
@@ -320,14 +419,14 @@ impl Cx<'_> {
     /// A box that holds text inside a panel: the game's galaxy name plate over its outline as
     /// a shadow. `hot` lays the outline over it in orange.
     pub fn field_style(&self, hot: bool) -> BoxStyle {
-        let inside = if hot { color::FIELD_HOT } else { color::FIELD };
+        let inside = if hot { color::FIELD_HOT() } else { color::FIELD() };
         BoxStyle {
             kind: BoxKind::Plate,
             rim: Color32::TRANSPARENT,
             top: inside,
             bottom: inside,
             edge: if hot {
-                color::CHOSEN
+                color::CHOSEN()
             } else {
                 Color32::TRANSPARENT
             },
@@ -360,7 +459,7 @@ impl Cx<'_> {
         // The game has one button: white with a blue rim. A primary one ends in pale blue.
         let rim = Color32::from_rgb(0, 160, 255);
         let inside = Color32::WHITE;
-        let shine = color::SHINE;
+        let shine = color::SHINE();
         let lower = if primary {
             Color32::from_rgb(170, 205, 240)
         } else {
@@ -393,7 +492,7 @@ impl Cx<'_> {
 
     /// The button's shape in the game's cyan, drawn a little larger under it as its glow.
     pub fn glow_style(&self, height: f32, strength: f32) -> BoxStyle {
-        let cyan = fade(color::SHINE, strength);
+        let cyan = fade(color::SHINE(), strength);
         let mut style = self.button_style(height, false, false);
         style.rim = cyan;
         style.top = cyan;
@@ -425,15 +524,15 @@ impl Cx<'_> {
 
     /// Lettering for headings and menu items: gold fading to orange, with a dark edge.
     pub fn gold_ink(&self) -> Ink {
-        Ink::gradient(Color32::from_rgb(255, 238, 140), color::ORANGE)
-            .outlined(color::INK, 1.6 * self.s)
+        Ink::gradient(Color32::from_rgb(255, 238, 140), color::ORANGE())
+            .outlined(color::INK(), 1.6 * self.s)
             .shadowed(Color32::from_black_alpha(120))
     }
 
     /// White lettering with a dark edge, for text over the sky.
     pub fn white_ink(&self) -> Ink {
         Ink::gradient(Color32::WHITE, Color32::from_rgb(214, 224, 255))
-            .outlined(color::INK, 1.4 * self.s)
+            .outlined(color::INK(), 1.4 * self.s)
             .shadowed(Color32::from_black_alpha(110))
     }
 }

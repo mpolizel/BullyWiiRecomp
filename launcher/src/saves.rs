@@ -1928,14 +1928,14 @@ impl State {
         let s = cx.s;
         rows.heading(ui, cx, "Save data");
         let Some(view) = &self.saves.view else {
-            rows.note(ui, cx, "Looking for your save...", color::DIM);
+            rows.note(ui, cx, "Looking for your save...", color::DIM());
             return;
         };
         // (Not said for North America's: the screen is as it was for the one version there was.)
         if view.place.version != Version::NorthAmerica {
-            rows.note(ui, cx, &format!("The save of the {} game", crate::updates::change::adjective(view.place.version)), color::DIM);
+            rows.note(ui, cx, &format!("The save of the {} game", crate::updates::change::adjective(view.place.version)), color::DIM());
         }
-        rows.note(ui, cx, &format!("Kept in: {}", view.place.data_dir().display()), color::FAINT);
+        rows.note(ui, cx, &format!("Kept in: {}", view.place.data_dir().display()), color::FAINT());
         let check = match &view.present {
             Present::Missing => Check::Note("No save yet. The game makes one when you start a file.".into()),
             Present::Valid(_) => Check::Good(format!("Found: {SAVE_FILE}")),
@@ -1944,7 +1944,7 @@ impl State {
         };
         rows.status(ui, cx, &check);
         if let Some(when) = view.modified {
-            rows.note(ui, cx, &format!("Last written: {}", when.short()), color::DIM);
+            rows.note(ui, cx, &format!("Last written: {}", when.short()), color::DIM());
         }
         if let Present::Valid(summary) = &view.present {
             rows.space(4.0);
@@ -1952,16 +1952,16 @@ impl State {
                 let strip = rows.strip(24.0);
                 let label = Rect::from_min_size(strip.min, vec2(80.0 * s, strip.height()));
                 let text = Rect::from_min_max(pos2(label.right() + 8.0 * s, strip.top()), strip.max);
-                widgets::left_text(ui, cx, label, &format!("File {}", i + 1), TEXT * s, color::CHOSEN);
-                let ink = if file.begun { color::TEXT } else { color::DIM };
+                widgets::left_text(ui, cx, label, &format!("File {}", i + 1), TEXT * s, color::CHOSEN());
+                let ink = if file.begun { color::TEXT() } else { color::DIM() };
                 widgets::left_text(ui, cx, text, &file.describe(), TEXT * s, ink);
             }
         }
         rows.space(4.0);
         let (all, by_hand) = view.backups;
         let backups = backup_summary(all, by_hand);
-        rows.note(ui, cx, &backups, color::DIM);
-        rows.note(ui, cx, &format!("Backups are kept in: {}", view.place.backups.display()), color::FAINT);
+        rows.note(ui, cx, &backups, color::DIM());
+        rows.note(ui, cx, &format!("Backups are kept in: {}", view.place.backups.display()), color::FAINT());
     }
 }
 

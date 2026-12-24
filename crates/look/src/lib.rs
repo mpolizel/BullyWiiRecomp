@@ -13,6 +13,7 @@ pub mod hdr;
 pub mod jukebox;
 pub mod messages;
 pub mod monitors;
+pub mod neutral;
 pub mod page;
 mod play_page;
 pub mod prompts;

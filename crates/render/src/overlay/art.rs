@@ -197,9 +197,10 @@ const TEXT: &str = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456
 impl Art {
     /// Reads the pieces from the game's `files` folder and packs them.
     pub fn load(files: &Path) -> Result<Art, String> {
-        let body = font(files, "MessageFont26").ok_or("the game's message font (MessageFont26) is missing")?;
-        let numbers = font(files, "NumberFont").ok_or("the game's number font (NumberFont) is missing")?;
-        let title = font(files, "MenuFont64").ok_or("the game's menu font (MenuFont64) is missing")?;
+        // (A game without Galaxy's pieces gets the engine's own: `sb4_look::neutral`.)
+        let body = font(files, "MessageFont26").unwrap_or_else(|| sb4_look::neutral::font_of("engine body", 26.0, TEXT.chars()));
+        let numbers = font(files, "NumberFont").unwrap_or_else(|| sb4_look::neutral::font_of("engine numbers", 26.0, "0123456789+ ".chars()));
+        let title = font(files, "MenuFont64").unwrap_or_else(|| sb4_look::neutral::font_of("engine title", 52.0, "FPS ".chars()));
         let filler = first_picture(
             files,
             &[
@@ -210,8 +211,8 @@ impl Art {
             ],
         )
         .filter(|i| i.rgba.iter().all(|b| *b == 255))
-        .ok_or("the game's flat white fill texture is missing")?;
-        let plate = picture(files, "LayoutData/GalaxyNamePlate.arc", "timg/MyFileNamePlate.tpl").ok_or("the game's name plate picture is missing")?;
+        .unwrap_or_else(sb4_look::neutral::filler);
+        let plate = picture(files, "LayoutData/GalaxyNamePlate.arc", "timg/MyFileNamePlate.tpl").unwrap_or_else(|| sb4_look::neutral::corner("engine plate", 24, 0.0));
         let outline = picture(files, "LayoutData/GalaxyNamePlate.arc", "timg/MyFileNamePlateOutLine.tpl");
         let dot = first_picture(files, &[("LayoutData/GalaxyInfo.arc", "timg/MyDotLine.tpl"), ("LayoutData/FileInfo.arc", "timg/MyDotLine.tpl")]);
 
@@ -361,15 +362,17 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_piece_is_named_and_is_not_a_crash() {
+    fn a_missing_piece_is_made_by_the_engine_and_is_not_a_crash() {
+        // (Games other than Galaxy have none of its pieces: the engine's own stand in.)
         let dir = game_files("noplate", false);
-        let missing = Art::load(&dir).err().expect("fails");
+        let art = Art::load(&dir);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(missing.contains("name plate"), "{missing}");
+        assert!(art.is_ok());
         let empty = std::env::temp_dir().join(format!("sb4-overlay-art-{}-empty", std::process::id()));
         std::fs::create_dir_all(&empty).unwrap();
-        assert!(Art::load(&empty).err().expect("fails").contains("font"));
-        assert!(Art::load(&empty.join("nothing here")).is_err());
+        let art = Art::load(&empty).expect("the engine's pieces");
+        assert!(TEXT.chars().all(|c| art.body.glyph(c).is_some()));
+        assert!(Art::load(&empty.join("nothing here")).is_ok());
         let _ = std::fs::remove_dir_all(&empty);
     }
 

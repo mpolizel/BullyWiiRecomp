@@ -44,7 +44,14 @@ pub const PAGE_HEIGHT: f32 = 720.0;
 /// How much the game behind is darkened: as the launcher darkens its window behind a message.
 const DIM: f32 = 0.6;
 /// What stands in for the logo if the game's could not be read, as in the launcher.
-const NAME: &str = "FaceShip";
+/// The name over the menu: the game's (`set_name`, from the window's title), "FaceShip" until
+/// it is given.
+static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Names the menu after the game.
+pub fn set_name(name: &str) {
+    let _ = NAME.set(name.to_string());
+}
 /// A stick or trigger pushed this far from within [`AXIS_REST`] is taken as a binding: the
 /// launcher's own thresholds.
 const AXIS_BIND: f32 = 0.6;
@@ -1035,11 +1042,13 @@ fn draw_screen(ctx: &egui::Context, scene: &Scene, settings: &mut Settings, scre
         if calibrating {
             return;
         }
-        theme.fill(ui.painter(), rect, fade(Color32::from_rgb(2, 4, 18), DIM));
+        // (Over the game, darkened; with the Wii's palette, lightened.)
+        let shade = Color32::from_rgb(2, 4, 18);
+        theme.fill(ui.painter(), rect, fade(shade, DIM));
         settings::column_shade(ui.painter(), &cx, rect);
         let area = Rect::from_min_max(pos2(rect.left(), rect.top() + settings::TITLE_STRIP * s), rect.max);
         let l = settings::layout(area, s, theme.logo_aspect());
-        settings::header(ui.painter(), &cx, &l, NAME);
+        settings::header(ui.painter(), &cx, &l, NAME.get().map_or("FaceShip", String::as_str));
         let mut asked = || {
             recenter.set(true);
             if *in_headset {

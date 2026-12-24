@@ -24,6 +24,9 @@ png = "0.17"
 serde = { version = "1", features = ["derive"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 toml = "1"
+# The engine's own font for a game whose files have none of Galaxy's (`neutral.rs`): M PLUS
+# Rounded 1c (fonts/), drawn into a bitmap font.
+ab_glyph = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # The monitors and their display modes, for the Display page.

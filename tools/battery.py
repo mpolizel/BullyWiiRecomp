@@ -55,16 +55,59 @@ KIRBY_ROUTE = (
     + " ".join(f"--hold DOWN:100@f{f} --press 2@f{f + 30}" for f in range(6200, 8201, 120))
 )
 
+# New game, one player, through the story's start to World 1's map, and into 1-1.
+NSMBW_ROUTE = "--press 2@f2700 --press 2@f3400 --press 2@f4300 --press 2@f4600 --press 2@f8000 --hold RIGHT:40@f9300 --hold A:6@f9700 --hold RIGHT:600@f10300"
+
+# Past the title and the controls, a new game, the story's start skipped, into the first level.
+RAYMAN_ROUTE = "--hold 2:6@f3300 --hold A:6@f4800 --hold A:6@f5200 --hold A:6@f5500 --hold PLUS:6@f6500 --hold A:6@f6800"
+
+# Past the title, a new file on the first planet with Mario's icon, through the story's pages to
+# the castle's grounds, and a walk up the path.
+SMG1_ROUTE = (
+    "--hold A:8@f3500 --hold B:8@f3500 --point -0.26,0.33@f5300 --hold A:6@f5400 --point 0.28,0.59@f6550 --hold A:6@f6600 "
+    "--point -0.56,-0.41@f8250 --hold A:6@f8300 --point 0.28,0.59@f10550 --hold A:6@f10600 --point 0.5,0.77@f12990 --hold A:6@f13030 "
+    + " ".join(f"--hold A:6@f{f}" for f in range(15900, 19600, 120))
+    + " --stick 0,1@f20400 --stick 0,0@f21300"
+)
+
+# Past the title, a new license with a guest Mii, Grand Prix 50cc, Mario, the Mushroom Cup: Luigi
+# Circuit, driven (A, with the Nunchuk) along its first straight.
+MKWII_ROUTE = "--hold A:6@f1740 --hold A:6@f2180 --hold A:6@f3110 --hold A:6@f3460 --hold A:6@f3800 --hold A:6@f4610 --hold A:6@f5050 --hold A:6@f5400 --hold A:6@f5730 --hold A:6@f6080 --hold A:6@f6420 --hold A:6@f7240 --hold A:6@f7580 --hold A:6@f7920 --hold A:6@f8260 --hold A:6@f8600 --hold A:6@f9040 --hold A:1500@f10200"
+
+# From the title into the story's start, and a walk across the school's yard.
+BULLY_ROUTE = "--hold A:6@f4650 --hold A:6@f5250 --stick 0,1@f6200 --stick 0,0@f6800"
+
+# From the title (A, then the pointer on Start Game), a new game in the second slot, through the
+# opening's story into the Mad Doctor's castle, and a walk.
+EPICMICKEY_ROUTE = (
+    # (Its title comes up later or sooner from run to run: A is pressed again and again, the
+    # pointer where Start Game is, and where a slot is on the next screen.)
+    "--point 0.27,0.26@f3600 " + " ".join(f"--hold A:6@f{f}" for f in range(3900, 6601, 150))
+    + " --stick 0,1@f17400 --stick 0,0@f17700"
+)
+
+# Past the title, a new file on the first planet with Mario's icon, into the story book.
+SMG2_ROUTE = (
+    "--hold A:8@f3980 --hold B:8@f3980 --point -0.47,0.19@f5400 --hold A:6@f5490 --point 0.28,0.59@f6690 --hold A:6@f6730 "
+    "--point -0.56,-0.41@f9040 --hold A:6@f9080 --point 0.28,0.59@f9540 --hold A:6@f9580 --point 0.5,0.77@f11290 --hold A:6@f11330 "
+    + " ".join(f"--hold A:6@f{f}" for f in range(11960, 16000, 120))
+    # The story book is played: Mario walks it to the right, jumping.
+    + " --stick 1,0@f13500 " + " ".join(f"--hold A:20@f{f}" for f in range(16200, 18000, 90))
+    # The Luma's crystal is broken with a spin, then on to the right.
+    + " " + " ".join(f"--press SPIN@f{f}" for f in range(18000, 26000, 150))
+    + " " + " ".join(f"--hold A:20@f{f}" for f in range(18060, 26000, 150))
+)
+
 # name: (program, disc folder, route, points)
 GAMES = {
-    "smg2": ("game/target/release/sb4-game.exe", "extracted", "", [900, 2700]),
-    "smg1": ("games/smg1/target/release/smg1.exe", "extracted-RMGE01", "", [600, 2400]),
-    "rayman": ("games/rayman/target/release/rayman.exe", "extracted-SOJE41", "", [600, 2700]),
-    "nsmbw": ("games/nsmbw/target/release/nsmbw.exe", "extracted-SMNE01", "", [600, 2400]),
-    "mkwii": ("games/mkwii/target/release/mkwii.exe", "extracted-RMCE01", "", [600, 1200]),
-    "bully": ("games/bully/target/release/bully.exe", "extracted-RB7E54", "", [900, 2100]),
+    "smg2": ("game/target/release/sb4-game.exe", "extracted", SMG2_ROUTE, [900, 2700, 6000, 9600, 12600, 15000, 19800, 24000, 27000]),
+    "smg1": ("games/smg1/target/release/smg1.exe", "extracted-RMGE01", SMG1_ROUTE, [600, 4200, 8400, 12000, 18600, 21300]),
+    "rayman": ("games/rayman/target/release/rayman.exe", "extracted-SOJE41", RAYMAN_ROUTE, [1500, 3900, 5100, 7200, 8700]),
+    "nsmbw": ("games/nsmbw/target/release/nsmbw.exe", "extracted-SMNE01", NSMBW_ROUTE, [600, 3600, 8700, 10200, 10500]),
+    "mkwii": ("games/mkwii/target/release/mkwii.exe", "extracted-RMCE01", MKWII_ROUTE, [2400, 4800, 7200, 9000, 10200, 11400]),
+    "bully": ("games/bully/target/release/bully.exe", "extracted-RB7E54", BULLY_ROUTE, [900, 2100, 4200, 5400, 6600, 9000]),
     "dkcr": ("games/dkcr/target/release/dkcr.exe", "extracted-SF8E01", DK_ROUTE, [600, 2400, 3000, 4800, 6600]),
-    "epicmickey": ("games/epicmickey/target/release/epicmickey.exe", "extracted-SEME4Q", "", [600, 1200, 1800]),
+    "epicmickey": ("games/epicmickey/target/release/epicmickey.exe", "extracted-SEME4Q", EPICMICKEY_ROUTE, [1200, 2400, 16200, 17700]),
     "kirby": ("games/kirby/target/release/kirby.exe", "extracted-SUKE01", KIRBY_ROUTE, [600, 1800, 3000, 5400, 7200]),
 }
 

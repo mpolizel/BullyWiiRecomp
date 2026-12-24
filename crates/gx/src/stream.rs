@@ -252,6 +252,9 @@ pub struct CommandStream {
     peek_answers: Arc<peek::Answers>,
     /// The renderer the frames are made for (see [`crate::frame::renderer_remade`]).
     renderer: u64,
+    /// Development aid, `SB4_SKIP_DRAWS=<first>-<last>`: the draws of a picture so numbered
+    /// (counting from 0, every picture) are not drawn, to find which one draws something.
+    skip_draws: Option<(std::ops::RangeInclusive<usize>, usize)>,
     /// The frame's commands when the game last put a token that calls it back among them: what
     /// it reads of the picture then is read there, whatever was sent since, and no draw after
     /// the token joins the one before it.
@@ -383,6 +386,7 @@ impl CommandStream {
             peek_answers: Arc::default(),
             token_at: None,
             renderer: crate::frame::renderer_now(),
+            skip_draws: skip_draws_from_environment(),
         }
     }
 
@@ -1843,6 +1847,20 @@ impl CommandStream {
         frame.vr_third_person = crate::frame::vr_third_person();
         frame.texture_pack = self.textures.take_pack_change();
         frame.picture = self.shown + u64::from(!shown);
+        if let Some((skipped, counted)) = self.skip_draws.as_mut() {
+            for command in &mut frame.commands {
+                if let Command::Draw(d) = command {
+                    if skipped.contains(counted) {
+                        d.index_count = 0;
+                    }
+                    *counted += 1;
+                }
+            }
+            if shown {
+                eprintln!("[gx] picture {}: {} draws", self.shown, *counted);
+                *counted = 0;
+            }
+        }
         if !frame.peeks.is_empty() {
             frame.peek_answers = Some(self.peek_answers.clone());
         }
@@ -1873,6 +1891,15 @@ impl CommandStream {
             }
         }
     }
+}
+
+/// `SB4_SKIP_DRAWS=<first>-<last>` (or one number), read once: see `CommandStream::skip_draws`.
+fn skip_draws_from_environment() -> Option<(std::ops::RangeInclusive<usize>, usize)> {
+    let text = std::env::var("SB4_SKIP_DRAWS").ok()?;
+    let (first, last) = text.split_once('-').unwrap_or((&text, &text));
+    let (first, last) = (first.trim().parse().ok()?, last.trim().parse().ok()?);
+    eprintln!("[gx] draws {first} to {last} of every picture are skipped (SB4_SKIP_DRAWS)");
+    Some((first..=last, 0))
 }
 
 #[cfg(test)]

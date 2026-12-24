@@ -83,6 +83,9 @@ pub struct Overlay {
     /// The maker of the frame generation at work ("FSR", "DLSS"), if there is one.
     generator: Option<&'static str>,
     refresh_ms: Option<f32>,
+    /// The screen keeps only the newest picture handed over before each refresh (Vulkan's
+    /// mailbox): the others are never seen, and not counted as shown.
+    replacing: bool,
     /// Draws and triangles of the frame drawn last.
     counts: (u32, u64),
     info: Info,
@@ -122,6 +125,13 @@ struct Drawer {
     instances: Vec<HostBuffer>,
 }
 
+/// Whether a picture handed over `since_us` after the one counted last, on a screen refreshed
+/// every `refresh_ms`, takes that one's place before it is seen. (A little short of a whole
+/// refresh: a picture just in time for the next is not one that replaces.)
+pub(crate) fn replaced(since_us: u64, refresh_ms: f32) -> bool {
+    (since_us as f32 / 1000.0) < refresh_ms * 0.9
+}
+
 impl Overlay {
     /// `files` is the game's `files` folder; `refresh_hz` the monitor's refresh rate.
     pub fn new(files: PathBuf, mode: PerformanceOverlay, refresh_hz: Option<u32>) -> Overlay {
@@ -134,6 +144,7 @@ impl Overlay {
             drawn_unshown: 0,
             generator: None,
             refresh_ms: refresh_hz.filter(|hz| *hz > 0).map(|hz| 1000.0 / hz as f32),
+            replacing: false,
             counts: (0, 0),
             info: Info::default(),
             text: Vec::new(),
@@ -252,6 +263,15 @@ impl Overlay {
             // Counted with the next report, over the time between.
             return;
         }
+        // (A picture handed over sooner than a refresh after the one counted last takes that
+        // one's place on the screen: one picture is seen of the two, at the refresh. The
+        // screen's own refreshes are what the count goes by then, not how fast pictures come.)
+        if let (true, 1, Some(refresh), Some(before)) = (self.replacing, pictures, self.refresh_ms, self.last_present_us)
+            && replaced(now - before, refresh)
+        {
+            self.drawn_unshown = 0;
+            return;
+        }
         if let Some(before) = self.last_present_us {
             let interval_ms = (now - before) as f32 / 1000.0 / pictures as f32;
             let flags = generated_flags(pictures, self.drawn_unshown);
@@ -263,6 +283,11 @@ impl Overlay {
         }
         self.drawn_unshown = 0;
         self.last_present_us = Some(now);
+    }
+
+    /// Whether the screen keeps only the newest picture handed over before each refresh.
+    pub fn set_replacing(&mut self, replacing: bool) {
+        self.replacing = replacing;
     }
 
     /// Frame generation by `maker` is at work, or `None` where there is none.
@@ -685,5 +710,19 @@ impl Drawer {
             gpu.destroy_host_buffer(buffer);
         }
         gpu.destroy_image(alloc, &self.atlas);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::replaced;
+
+    #[test]
+    fn a_picture_sooner_than_a_refresh_takes_the_last_ones_place() {
+        // At 144 Hz (6.9 ms a refresh): a picture a millisecond after the last is never seen...
+        assert!(replaced(1_000, 1000.0 / 144.0));
+        // ...one a refresh later is.
+        assert!(!replaced(6_900, 1000.0 / 144.0));
+        assert!(!replaced(16_000, 1000.0 / 144.0));
     }
 }

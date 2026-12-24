@@ -734,20 +734,20 @@ fn draw_picture(ui: &Ui, cx: &Cx, rect: Rect, texture: Option<&TextureHandle>, f
             painter.add(shape);
         }
         None => {
-            painter.rect_filled(rect, corner, color::FIELD);
+            painter.rect_filled(rect, corner, color::FIELD());
             if missing {
-                widgets::centered_text(ui, cx, rect, "No picture", SMALL * s, color::FAINT);
+                widgets::centered_text(ui, cx, rect, "No picture", SMALL * s, color::FAINT());
             }
         }
     }
-    painter.rect_stroke(rect, corner, Stroke::new(1.0 * s, color::FIELD_EDGE));
+    painter.rect_stroke(rect, corner, Stroke::new(1.0 * s, color::FIELD_EDGE()));
 }
 
 /// The colour of a [`widgets::panel`]'s sheet at height `y`.
 fn sheet_color(panel: Rect, s: f32, y: f32) -> Color32 {
     let (top, bottom) = (panel.top() + widgets::BAND_TOP * s, panel.bottom() - widgets::BAND_BOTTOM * s);
     let t = ((y - top) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
-    let (a, b) = (color::PANEL_TOP, color::PANEL);
+    let (a, b) = (color::PANEL_TOP(), color::PANEL());
     let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
@@ -777,17 +777,17 @@ fn search_box(ui: &Ui, cx: &Cx, rows: &mut widgets::Rows, text: &str, typing: &m
     let inner = field.shrink2(vec2(16.0 * s, 0.0));
     let size = TEXT * s;
     let end = if text.is_empty() {
-        widgets::left_text(ui, cx, inner, "Search GameBanana", size, color::FAINT);
+        widgets::left_text(ui, cx, inner, "Search GameBanana", size, color::FAINT());
         inner.left()
     } else {
         let shown = tail_that_fits(cx, text, size, inner.width() - 8.0 * s);
-        let drawn = cx.theme.text(ui.painter(), Face::Body, inner.left_center(), Align2::LEFT_CENTER, &shown, size, color::TEXT);
+        let drawn = cx.theme.text(ui.painter(), Face::Body, inner.left_center(), Align2::LEFT_CENTER, &shown, size, color::TEXT());
         drawn.right()
     };
     // The caret, blinking, while it is typed into.
     if *typing && (cx.time * 2.0).fract() < 0.6 {
         let x = end + 2.0 * s;
-        ui.painter().line_segment([pos2(x, field.center().y - 11.0 * s), pos2(x, field.center().y + 11.0 * s)], Stroke::new(2.0 * s, color::TEXT));
+        ui.painter().line_segment([pos2(x, field.center().y - 11.0 * s), pos2(x, field.center().y + 11.0 * s)], Stroke::new(2.0 * s, color::TEXT()));
     }
     if !text.is_empty() {
         let button = Rect::from_min_max(pos2(field.right() + 8.0 * s, rect.top()), rect.max);
@@ -1374,8 +1374,8 @@ impl State {
             clear_of_marker(rows);
             let first = rows.y;
             if state.mods.installed.is_empty() {
-                rows.note(ui, cx, "No mods yet. Install one from GameBanana, or unpack one into the mods folder: a mod is a folder with a riivolution folder in it.", color::FAINT);
-                rows.note(ui, cx, &dir.display().to_string(), color::FAINT);
+                rows.note(ui, cx, "No mods yet. Install one from GameBanana, or unpack one into the mods folder: a mod is a folder with a riivolution folder in it.", color::FAINT());
+                rows.note(ui, cx, &dir.display().to_string(), color::FAINT());
             } else {
                 let mut uninstall = None;
                 for name in state.mods.installed.clone() {
@@ -1394,8 +1394,8 @@ impl State {
                     }
                 }
                 rows.space(8.0);
-                rows.note(ui, cx, "Where two mods replace the same file, the one turned on first wins.", color::FAINT);
-                rows.note(ui, cx, &format!("Uninstall moves a mod's folder to the {}, where it can be got back from.", crate::trash::bin_name()), color::FAINT);
+                rows.note(ui, cx, "Where two mods replace the same file, the one turned on first wins.", color::FAINT());
+                rows.note(ui, cx, &format!("Uninstall moves a mod's folder to the {}, where it can be got back from.", crate::trash::bin_name()), color::FAINT());
                 if let Some(name) = uninstall {
                     state.mods.ask_next = Some((name.clone(), vec![name], None));
                 }
@@ -1451,7 +1451,7 @@ impl State {
                         next_page = Some((false, 1));
                     }
                 } else {
-                    rows.note(ui, cx, "Asking GameBanana...", color::FAINT);
+                    rows.note(ui, cx, "Asking GameBanana...", color::FAINT());
                 }
                 state.mods.extent = Some((first, rows.y));
                 return;
@@ -1465,7 +1465,7 @@ impl State {
             };
             if !query.is_empty() && answered.is_none() {
                 if !searching {
-                    rows.note(ui, cx, "Type 3 letters or more to search GameBanana. Until then, the list's mods with these letters in their names are shown.", color::FAINT);
+                    rows.note(ui, cx, "Type 3 letters or more to search GameBanana. Until then, the list's mods with these letters in their names are shown.", color::FAINT());
                 } else if let Some(error) = asked.and_then(|f| f.error.as_ref()) {
                     rows.status(ui, cx, &Check::Bad(format!("GameBanana could not search: {error}")));
                     let rect = rows.row(ui, cx, 40.0);
@@ -1474,7 +1474,7 @@ impl State {
                         next_page = Some((true, 1));
                     }
                 } else {
-                    rows.note(ui, cx, "Searching GameBanana...", color::FAINT);
+                    rows.note(ui, cx, "Searching GameBanana...", color::FAINT());
                 }
             }
             if shown.is_empty() && !query.is_empty() && (answered.is_some() || !searching) {
@@ -1511,13 +1511,13 @@ impl State {
                     } else {
                         "Starting...".into()
                     };
-                    widgets::centered_text(ui, cx, above, &said, SMALL * s, color::CHOSEN);
+                    widgets::centered_text(ui, cx, above, &said, SMALL * s, color::CHOSEN());
                     if widgets::button(ui, cx, below, Id::new(("gamebanana_cancel", one.id)), "Cancel", Kind::Normal, !job.stopping()) {
                         cx.sfx(Sfx::Back);
                         cancel = true;
                     }
                 } else if from_gamebanana.contains_key(&one.id) {
-                    widgets::centered_text(ui, cx, above, if removing_this { "Uninstalling..." } else { "Installed" }, SMALL * s, color::GOOD);
+                    widgets::centered_text(ui, cx, above, if removing_this { "Uninstalling..." } else { "Installed" }, SMALL * s, color::GOOD());
                     if widgets::button(ui, cx, below, Id::new(("gamebanana_uninstall", one.id)), "Uninstall", Kind::Normal, removing.is_none()) {
                         cx.sfx(Sfx::Select);
                         uninstall = Some((one.id, one.name.clone()));
@@ -1530,16 +1530,16 @@ impl State {
                 let left = thumb.right() + 16.0 * s;
                 let right = side.left() - 16.0 * s;
                 let strip = |top: f32, height: f32| Rect::from_min_max(pos2(left, rect.top() + top * s), pos2(right, rect.top() + (top + height) * s));
-                line(ui, cx, strip(4.0, 30.0), &one.name, TEXT * s, color::TEXT, CutKind::ElidedUnknown);
+                line(ui, cx, strip(4.0, 30.0), &one.name, TEXT * s, color::TEXT(), CutKind::ElidedUnknown);
                 let room = right - left;
                 let kind = parts(cx, &[(format!("by {}", one.author), 3), (one.category.clone(), 2), (one.version.clone(), 1)], SMALL * s, room);
-                line(ui, cx, strip(34.0, 24.0), &kind, SMALL * s, color::DIM, CutKind::ElidedUnknown);
+                line(ui, cx, strip(34.0, 24.0), &kind, SMALL * s, color::DIM(), CutKind::ElidedUnknown);
                 let numbers = [
                     (counted(one.likes, "like", "likes"), 2),
                     (counted(one.views, "view", "views"), 1),
                     (when(one.added, one.updated).unwrap_or_default(), 3),
                 ];
-                line(ui, cx, strip(58.0, 24.0), &parts(cx, &numbers, SMALL * s, room), SMALL * s, color::FAINT, CutKind::Elided);
+                line(ui, cx, strip(58.0, 24.0), &parts(cx, &numbers, SMALL * s, room), SMALL * s, color::FAINT(), CutKind::Elided);
                 // A click on the buttons at the right (greyed out ones too) is theirs, not the
                 // row's.
                 let on_buttons = ui.ctx().pointer_interact_pos().is_some_and(|at| at.x >= side.left() - 8.0 * s);
@@ -1568,7 +1568,7 @@ impl State {
                         next_page = Some((of_search, feed.page + 1));
                     }
                 } else if feed.job.is_some() {
-                    rows.note(ui, cx, "Asking GameBanana for more...", color::FAINT);
+                    rows.note(ui, cx, "Asking GameBanana for more...", color::FAINT());
                 }
             }
             rows.space(8.0);
@@ -1576,7 +1576,7 @@ impl State {
                 ui,
                 cx,
                 "Install downloads the mod from GameBanana, if GameBanana's own scan of it is clean, checks it, unpacks it into the mods folder and turns it on.",
-                color::FAINT,
+                color::FAINT(),
             );
             state.mods.extent = Some((first, rows.y));
         });
@@ -1668,17 +1668,17 @@ impl State {
             let mut y = header.top();
             let x = header.left() + info_left;
             for name_line in &name_lines {
-                cx.theme.text(ui.painter(), Face::Body, pos2(x, y + 15.0 * s), Align2::LEFT_CENTER, name_line, name_size, color::TEXT);
+                cx.theme.text(ui.painter(), Face::Body, pos2(x, y + 15.0 * s), Align2::LEFT_CENTER, name_line, name_size, color::TEXT());
                 y += 30.0 * s;
             }
             y += 6.0 * s;
             for (fact, kind) in &facts {
-                line(ui, cx, Rect::from_min_size(pos2(x, y), vec2(info_width, 22.0 * s)), fact, fact_size, color::DIM, *kind);
+                line(ui, cx, Rect::from_min_size(pos2(x, y), vec2(info_width, 22.0 * s)), fact, fact_size, color::DIM(), *kind);
                 y += 23.0 * s;
             }
             y += 8.0 * s;
             for summary_line in &summary {
-                line(ui, cx, Rect::from_min_size(pos2(x, y), vec2(info_width, 20.0 * s)), summary_line, fact_size, color::TEXT, CutKind::ElidedUnknown);
+                line(ui, cx, Rect::from_min_size(pos2(x, y), vec2(info_width, 20.0 * s)), summary_line, fact_size, color::TEXT(), CutKind::ElidedUnknown);
                 y += 20.0 * s;
             }
 
@@ -1703,7 +1703,7 @@ impl State {
                     let texture = pictures.get(&picture.small, *source).cloned();
                     draw_picture(ui, cx, at, texture.as_ref(), true, pictures.failed(&picture.small));
                     if n == open.picture {
-                        ui.painter().rect_stroke(at.expand(2.0 * s), Rounding::same(9.0 * s), Stroke::new(3.0 * s, color::CHOSEN));
+                        ui.painter().rect_stroke(at.expand(2.0 * s), Rounding::same(9.0 * s), Stroke::new(3.0 * s, color::CHOSEN()));
                     }
                     let thumb_id = Id::new(("gamebanana_picture", id, n));
                     if ui.interact(at, thumb_id, Sense::click()).clicked() {
@@ -1713,7 +1713,7 @@ impl State {
                 }
                 let caption = pictures_of_it.get(open.picture).map(|p| p.caption.as_str()).unwrap_or("");
                 let count = format!("{} of {}", open.picture + 1, pictures_of_it.len());
-                rows.note(ui, cx, &if caption.is_empty() { count } else { format!("{count}: {caption}") }, color::FAINT);
+                rows.note(ui, cx, &if caption.is_empty() { count } else { format!("{count}: {caption}") }, color::FAINT());
             }
 
             // Install, and its page on GameBanana.
@@ -1778,7 +1778,7 @@ impl State {
             let beside = Rect::from_min_max(pos2(beside_left, rect.top()), rect.max);
             if let Some(Ok(f)) = &file {
                 if beside.width() > 48.0 * s {
-                    line(ui, cx, beside, &parts(cx, &[(f.name.clone(), 2), (size_text(f.size), 1)], SMALL * s, beside.width()), SMALL * s, color::DIM, CutKind::ElidedUnknown);
+                    line(ui, cx, beside, &parts(cx, &[(f.name.clone(), 2), (size_text(f.size), 1)], SMALL * s, beside.width()), SMALL * s, color::DIM(), CutKind::ElidedUnknown);
                 }
             }
             let rect = rows.row(ui, cx, 44.0);
@@ -1787,7 +1787,7 @@ impl State {
                 cx.sfx(Sfx::Select);
                 visit = true;
             }
-            line(ui, cx, Rect::from_min_max(pos2(rect.left() + 276.0 * s, rect.top()), rect.max), "Opens in your browser", SMALL * s, color::FAINT, CutKind::Elided);
+            line(ui, cx, Rect::from_min_max(pos2(rect.left() + 276.0 * s, rect.top()), rect.max), "Opens in your browser", SMALL * s, color::FAINT(), CutKind::Elided);
             let rect = rows.row(ui, cx, 44.0);
             let pressed = rows.keys().is_some_and(|k| k.select);
             if widgets::button(ui, cx, Rect::from_min_size(rect.min, vec2(260.0 * s, rect.height())), Id::new(("gamebanana_back", id)), "Back to the List", Kind::Quiet, true) || pressed {
@@ -1835,7 +1835,7 @@ impl State {
             let Some(details) = details else {
                 if read.is_none() {
                     rows.space(6.0);
-                    rows.note(ui, cx, "Reading its page on GameBanana...", color::FAINT);
+                    rows.note(ui, cx, "Reading its page on GameBanana...", color::FAINT());
                 }
                 state.mods.extent = Some((first, rows.y));
                 return;
@@ -1859,15 +1859,15 @@ impl State {
                     let facts = parts(cx, &facts, SMALL * s, rect.width() * 0.45);
                     let facts_width = cx.theme.measure(Face::Body, &facts, SMALL * s);
                     let top = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 28.0 * s));
-                    cx.theme.text(ui.painter(), Face::Body, top.right_center() - vec2(8.0 * s, 0.0), Align2::RIGHT_CENTER, &facts, SMALL * s, color::DIM);
+                    cx.theme.text(ui.painter(), Face::Body, top.right_center() - vec2(8.0 * s, 0.0), Align2::RIGHT_CENTER, &facts, SMALL * s, color::DIM());
                     let name_room = Rect::from_min_max(top.min + vec2(8.0 * s, 0.0), pos2(top.right() - facts_width - 24.0 * s, top.bottom()));
-                    line(ui, cx, name_room, &file.name, TEXT * s, if refusal.is_none() { color::TEXT } else { color::FAINT }, CutKind::ElidedUnknown);
+                    line(ui, cx, name_room, &file.name, TEXT * s, if refusal.is_none() { color::TEXT() } else { color::FAINT() }, CutKind::ElidedUnknown);
                     let under = Rect::from_min_max(pos2(rect.left() + 8.0 * s, rect.top() + 28.0 * s), pos2(rect.right() - 8.0 * s, rect.bottom()));
                     let (note, tint) = match (&refusal, installed_file == Some(file.id)) {
-                        (Some(why), _) => (format!("Not installed from here: {why}"), color::WARN),
-                        (None, true) => ("Installed".to_string(), color::GOOD),
-                        (None, false) if file.description.is_empty() => ("Install this one".to_string(), color::FAINT),
-                        (None, false) => (file.description.clone(), color::FAINT),
+                        (Some(why), _) => (format!("Not installed from here: {why}"), color::WARN()),
+                        (None, true) => ("Installed".to_string(), color::GOOD()),
+                        (None, false) if file.description.is_empty() => ("Install this one".to_string(), color::FAINT()),
+                        (None, false) => (file.description.clone(), color::FAINT()),
                     };
                     line(ui, cx, under, &note, SMALL * s, tint, CutKind::ElidedUnknown);
                     if refusal.is_none() && !busy && !removing_this && (response.clicked() || pressed) && install.is_none() {
@@ -1878,19 +1878,19 @@ impl State {
             }
             if !details.elsewhere.is_empty() {
                 rows.space(4.0);
-                rows.note(ui, cx, &format!("Also on {}: its GameBanana page has the links.", details.elsewhere.join(", ")), color::FAINT);
+                rows.note(ui, cx, &format!("Also on {}: its GameBanana page has the links.", details.elsewhere.join(", ")), color::FAINT());
             }
             if !details.text.is_empty() {
                 rows.space(6.0);
                 rows.heading(ui, cx, "About");
-                rows.note(ui, cx, &details.text, color::TEXT);
+                rows.note(ui, cx, &details.text, color::TEXT());
             }
             if !details.credits.is_empty() {
                 rows.space(6.0);
                 rows.heading(ui, cx, "Credits");
                 for (group, names) in &details.credits {
                     let text = if group.is_empty() { names.join(", ") } else { format!("{group}: {}", names.join(", ")) };
-                    rows.note(ui, cx, &text, color::DIM);
+                    rows.note(ui, cx, &text, color::DIM());
                 }
             }
             state.mods.extent = Some((first, rows.y));

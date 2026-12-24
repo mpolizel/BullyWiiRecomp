@@ -107,6 +107,15 @@ checked). What it needed from the engine:
   thread reading the disc never yielded, its scene loader finished before the main thread had
   noted it as started, and the game waited after the logos for ever.
 
+- **The write-gather pipe's bursts** (`Graphics::gather`, `crates/hw/src/bus.rs`): while a display
+  list is built the pipe reaches memory 32 bytes at a time, and the 32 empty bytes
+  `GXEndDisplayList` ends a list with only flush its last burst; the rest stay in the pipe. Each
+  byte went to memory, so up to 31 zeros landed after the list, on the vertices Rayman Origins
+  keeps there: his shadow had two vertices at 0, a line from his feet off the screen, and the
+  HUD's portrait of him was a smudge. Found with `SB4_SKIP_DRAWS=<first>-<last>`
+  (`crates/gx/src/stream.rs`): the draws so numbered in every picture are not drawn, and the
+  number of draws of each picture is printed.
+
 The same day, two more, from the template with the addresses `find-like.py` gave:
 
 - **New Super Mario Bros. Wii** (SMNE01, revision 2), in `games/nsmbw`. It reads the disc's
@@ -121,7 +130,10 @@ The same day, two more, from the template with the addresses `find-like.py` gave
   modules and all.
 - **Bully: Scholarship Edition** (RB7E54), in `games/bully`: one executable of 6.4 MB, no modules.
   It goes through its warning screens into the Rockstar opening movie, with AX sound (some gaps of
-  a few buffers were logged). Not yet driven further; its controllers are not wired.
+  a few buffers were logged). Its controller library (found by `find-like.py` against Galaxy 1's:
+  the same generation, `KPADRead` with eight records of 132 bytes to a channel) is wired: the
+  game takes the Remote and Nunchuk, passes its *Communications with the Wii Remote interrupted*
+  screen, and in the story Jimmy walks and runs at school (scripted runs, 23 December 2026).
 - **Mario Kart Wii** (RMCE01), in `games/mkwii`: its game is one module of 4.9 MB
   (`files/rel/StaticR.rel`), run by the interpreter. It made its save and then said *Could not
   write to/read from Wii system memory*: `NWC24OpenLib` gave -20, as WiiConnect24's friend,

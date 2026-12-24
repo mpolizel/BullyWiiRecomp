@@ -332,9 +332,9 @@ pub fn draw_popup(
     let missed = overlay(ctx, cx, "popup", below, 0.0, |ui| {
         // A list drops down as a white sheet in the window's teal ring.
         let mut style = cx.panel_style();
-        style.rim = color::CHOSEN;
-        style.top = color::PANEL_TOP;
-        style.bottom = color::PANEL;
+        style.rim = color::CHOSEN();
+        style.top = color::PANEL_TOP();
+        style.bottom = color::PANEL();
         style.corner = 16.0 * s;
         style.shadow_offset = vec2(3.0, 3.0) * s;
         cx.theme.game_box(ui.painter(), list, style);
@@ -416,7 +416,7 @@ pub fn draw_toast(ctx: &egui::Context, cx: &Cx, toast: &mut Option<(String, f64)
     cx.theme.game_box(&painter, rect, style);
     for (i, text) in lines.iter().enumerate() {
         let at = pos2(rect.center().x, rect.center().y + line * (i as f32 - (lines.len() - 1) as f32 * 0.5));
-        let drawn = cx.theme.text(&painter, Face::Body, at, Align2::CENTER_CENTER, text, TEXT * s, fade(color::INK, alpha));
+        let drawn = cx.theme.text(&painter, Face::Body, at, Align2::CENTER_CENTER, text, TEXT * s, fade(color::INK(), alpha));
         cx.theme.check_room(text, drawn, rect.shrink2(vec2(24.0 * s, 0.0)));
     }
 }
@@ -614,7 +614,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     if cfg!(target_os = "macos") {
         // (The page is not offered there; this is for a program that shows it anyway.)
         rows.heading(ui, cx, "VR theater");
-        rows.note(ui, cx, "VR is not available on macOS.", color::FAINT);
+        rows.note(ui, cx, "VR is not available on macOS.", color::FAINT());
         return;
     }
     rows.heading(ui, cx, "VR");
@@ -623,10 +623,10 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         ui,
         cx,
         "Plays in your headset, as the View below shows it.",
-        color::FAINT,
+        color::FAINT(),
     );
     if let Some(note) = mode_note {
-        rows.note(ui, cx, note, color::WARN);
+        rows.note(ui, cx, note, color::WARN());
     }
 
     let servers = VrServer::offered();
@@ -645,7 +645,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         } else {
             "Auto: WiVRn, Monado and SteamVR (ALVR too), whichever runs, then the system's active VR runtime. One chosen here goes first. From the next start."
         },
-        color::FAINT,
+        color::FAINT(),
     );
 
     let views = VrView::ALL;
@@ -658,9 +658,9 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         ui,
         cx,
         "Theater: the game on a big screen in a room of its own. Immersive: the game's world all round you, from its own camera, which your head looks round in. First person: from Mario's own eyes.",
-        color::FAINT,
+        color::FAINT(),
     );
-    rows.note(ui, cx, "In the headset the game is drawn without path tracing and without an upscaler: those are for the window.", color::FAINT);
+    rows.note(ui, cx, "In the headset the game is drawn without path tracing and without an upscaler: those are for the window.", color::FAINT());
 
     rows.space(8.0);
     rows.heading(ui, cx, "Immersive and First person");
@@ -685,7 +685,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| format!("{v:.0}° a second"),
         !vr.snap_turn,
     );
-    rows.note(ui, cx, "First person: the right stick turns you, a step at a time or smoothly.", color::FAINT);
+    rows.note(ui, cx, "First person: the right stick turns you, a step at a time or smoothly.", color::FAINT());
     slider_row(
         ui,
         cx,
@@ -697,7 +697,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| if v >= 0.995 { "Life size".to_string() } else { format!("{:.0}% of life size", v * 100.0) },
         true,
     );
-    rows.note(ui, cx, "First person: how big the world is around you. Smaller is easier to get around in; at life size Mario is as tall as you.", color::FAINT);
+    rows.note(ui, cx, "First person: how big the world is around you. Smaller is easier to get around in; at life size Mario is as tall as you.", color::FAINT());
     slider_row(
         ui,
         cx,
@@ -709,7 +709,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| if v <= 0.0 { "Off".to_string() } else { format!("{:.0}%", v * 100.0) },
         true,
     );
-    rows.note(ui, cx, "First person, in play: the edges of your view darken while you turn or move, which eases motion sickness.", color::FAINT);
+    rows.note(ui, cx, "First person, in play: the edges of your view darken while you turn or move, which eases motion sickness.", color::FAINT());
     slider_row(
         ui,
         cx,
@@ -732,12 +732,12 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         |v| format!("{v:.2} m away"),
         true,
     );
-    rows.note(ui, cx, "The panel the game's HUD and menus are on, in front of you.", color::FAINT);
+    rows.note(ui, cx, "The panel the game's HUD and menus are on, in front of you.", color::FAINT());
     let players = ["1P", "2P"];
     if let Some(i) = choice_row(ui, cx, rows, "Player Count", "vr_player_count", &players, Some(usize::from(vr.two_players)), true) {
         vr.two_players = i == 1;
     }
-    rows.note(ui, cx, "First person: with 2P, the window shows the game in third person, for a second player to play on.", color::FAINT);
+    rows.note(ui, cx, "First person: with 2P, the window shows the game in third person, for a second player to play on.", color::FAINT());
 
     rows.space(8.0);
     rows.heading(ui, cx, "VR theater");
@@ -749,7 +749,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
     if let Some(i) = dropdown(popup, picked, ui, cx, control, Id::new("vr_theme"), vr.theme.label(), items, current, keys) {
         vr.theme = themes[i];
     }
-    rows.note(ui, cx, "You sit in the world map's own scenery, moving with its own animations.", color::FAINT);
+    rows.note(ui, cx, "You sit in the world map's own scenery, moving with its own animations.", color::FAINT());
 
     rows.space(8.0);
     rows.heading(ui, cx, "Screen");
@@ -824,7 +824,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         ui,
         cx,
         "Puts the screen in front of where you are looking. In the game, hold both grips for a second.",
-        color::FAINT,
+        color::FAINT(),
     );
 
 
@@ -852,7 +852,7 @@ pub fn vr_page(ui: &Ui, cx: &Cx, rows: &mut Rows, page: VrPage) {
         ui,
         cx,
         "Auto follows the size the runtime recommends per eye: SteamVR's resolution setting, or Meta Link's.",
-        color::FAINT,
+        color::FAINT(),
     );
 }
 

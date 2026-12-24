@@ -111,7 +111,7 @@ pub fn panel(ui: &Ui, cx: &Cx, rect: Rect) {
         pos2(rect.right() - 9.0 * s, rect.bottom() - BAND_BOTTOM * s),
     );
     cx.theme
-        .fill_v(ui.painter(), sheet, color::PANEL_TOP, color::PANEL);
+        .fill_v(ui.painter(), sheet, color::PANEL_TOP(), color::PANEL());
 }
 
 /// A [`panel`]'s title, white in the middle of its top band.
@@ -150,7 +150,7 @@ pub fn panel_page(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
         Align2::CENTER_CENTER,
         text,
         size,
-        color::CHOSEN,
+        color::CHOSEN(),
     );
 }
 
@@ -197,7 +197,7 @@ fn field(ui: &Ui, cx: &Cx, rect: Rect, hot: bool, alpha: f32) {
 /// orange round it.
 pub fn focus_band(ui: &Ui, cx: &Cx, rect: Rect) {
     let mut style = cx.plate_style(fade(Color32::from_rgb(80, 108, 220), 0.26), 10.0 * cx.s);
-    style.edge = color::CHOSEN;
+    style.edge = color::CHOSEN();
     cx.theme.game_box(ui.painter(), rect, style);
 }
 
@@ -206,7 +206,7 @@ fn hover_band(ui: &Ui, cx: &Cx, rect: Rect) {
     cx.theme.game_box(
         ui.painter(),
         rect,
-        cx.plate_style(fade(color::FIELD_HOT, 0.8), 10.0 * cx.s),
+        cx.plate_style(fade(color::FIELD_HOT(), 0.8), 10.0 * cx.s),
     );
 }
 
@@ -422,9 +422,9 @@ pub fn menu(
         let on_bar = i == shown;
         let text_rect = Rect::from_min_max(pos2(left, rect.top()), pos2(left + width, rect.bottom()));
         let ink = if on_bar && item.enabled {
-            Ink::plain(color::BUTTON_TEXT)
+            Ink::plain(color::BUTTON_TEXT())
         } else if !item.enabled {
-            Ink::plain(fade(color::FAINT, 0.7))
+            Ink::plain(fade(color::FAINT(), 0.7))
         } else if item.current {
             cx.gold_ink()
         } else {
@@ -450,9 +450,9 @@ pub fn menu(
         cx.theme.check_room(item.label, drawn, label_room);
         if let Some(value) = &item.value {
             let value_ink = if on_bar {
-                Ink::plain(fade(color::BUTTON_TEXT, 0.85))
+                Ink::plain(fade(color::BUTTON_TEXT(), 0.85))
             } else {
-                Ink::plain(color::SKY_DIM).shadowed(Color32::from_rgba_unmultiplied(0, 0, 64, 110))
+                Ink::plain(color::SKY_DIM()).shadowed(Color32::from_rgba_unmultiplied(0, 0, 64, 110))
             };
             // Inside the button's span on every item, so the values line up and stay inside the
             // button when it moves under them.
@@ -507,7 +507,7 @@ pub fn button(
             let style = cx.button_style(drawn.height(), primary, hot > 0.0);
             cx.theme.game_box(ui.painter(), drawn, faded(style, alpha));
             let _ = primary;
-            let text = color::BUTTON_TEXT;
+            let text = color::BUTTON_TEXT();
             centered_ink(ui, cx, drawn, label, size, Ink::plain(fade(text, alpha)));
         }
         Kind::Quiet => {
@@ -519,9 +519,9 @@ pub fn button(
                     vec2(width, 4.0 * cx.s),
                 );
                 cx.theme
-                    .dotted_line(ui.painter(), rule, color::CHOSEN, color::CHOSEN);
+                    .dotted_line(ui.painter(), rule, color::CHOSEN(), color::CHOSEN());
             }
-            let ink = Ink::plain(fade(mix(color::DIM, color::ACCENT, hot), alpha));
+            let ink = Ink::plain(fade(mix(color::DIM(), color::ACCENT(), hot), alpha));
             centered_ink(ui, cx, drawn, label, size, ink);
         }
     }
@@ -594,9 +594,9 @@ fn choices(
         let last = i + 1 == count;
         let sides = [first, last, true, true];
         let lit_cell = if is_on {
-            Some(fade(color::CHOSEN, alpha))
+            Some(fade(color::CHOSEN(), alpha))
         } else if hovered {
-            Some(color::FIELD_HOT)
+            Some(color::FIELD_HOT())
         } else {
             None
         };
@@ -616,16 +616,16 @@ fn choices(
                 pos2(x - 1.5 * cx.s, cell.top() + cell.height() * 0.22),
                 pos2(x + 1.5 * cx.s, cell.bottom() - cell.height() * 0.22),
             );
-            let dots = fade(color::FIELD_EDGE, alpha);
+            let dots = fade(color::FIELD_EDGE(), alpha);
             cx.theme.dotted_line(painter, divider, dots, dots);
         }
         let text = fade(
             if is_on {
-                color::ON_ACCENT
+                color::ON_ACCENT()
             } else if hovered {
                 Color32::WHITE
             } else {
-                color::DIM
+                color::DIM()
             },
             alpha,
         );
@@ -639,11 +639,11 @@ fn choices(
                 let icon_rect =
                     Rect::from_center_size(pos2(x + icon * 0.5, cell.center().y), vec2(icon, icon));
                 let tint = if is_on {
-                    color::ON_ACCENT
+                    color::ON_ACCENT()
                 } else if mark == Pic::Check {
-                    color::GOOD
+                    color::GOOD()
                 } else {
-                    color::BAD
+                    color::BAD()
                 };
                 cx.theme.pic(painter, mark, icon_rect, fade(tint, alpha), false);
                 cx.theme.text(
@@ -770,10 +770,10 @@ pub fn slider(
     let half = 4.0 * cx.s;
     let groove = Rect::from_min_max(pos2(x0 - half, y - half), pos2(x1 + half, y + half));
     let painter = ui.painter();
-    let empty = fade(mix(color::FIELD_EDGE, color::FIELD_HOT, 0.4), alpha);
+    let empty = fade(mix(color::FIELD_EDGE(), color::FIELD_HOT(), 0.4), alpha);
     cx.theme
         .game_box(painter, groove, cx.plate_style(empty, half));
-    let full = fade(color::CHOSEN, alpha);
+    let full = fade(color::CHOSEN(), alpha);
     cx.theme.game_box(
         painter,
         Rect::from_min_max(groove.min, pos2(x + half, groove.bottom())),
@@ -792,7 +792,7 @@ pub fn slider(
             painter,
             Pic::Sparkle,
             Rect::from_center_size(pos2(x, y), vec2(star, star)),
-            fade(color::ACCENT, alpha),
+            fade(color::ACCENT(), alpha),
             false,
         );
     }
@@ -803,7 +803,7 @@ pub fn slider(
         Align2::RIGHT_CENTER,
         text,
         TEXT * cx.s,
-        Ink::plain(fade(color::TEXT, alpha)),
+        Ink::plain(fade(color::TEXT(), alpha)),
     );
     // Clear of the track's end and the knob there.
     cx.theme.check_room(text, drawn, Rect::from_min_max(pos2(track.right() + 4.0 * cx.s, rect.top()), rect.max));
@@ -847,7 +847,7 @@ pub fn dropdown_button(
         text_rect,
         label,
         TEXT * cx.s,
-        fade(color::TEXT, alpha),
+        fade(color::TEXT(), alpha),
     );
     cx.theme.text(
         ui.painter(),
@@ -856,7 +856,7 @@ pub fn dropdown_button(
         Align2::CENTER_CENTER,
         &arrow.to_string(),
         TEXT * 0.8 * cx.s,
-        fade(color::CHOSEN, alpha),
+        fade(color::CHOSEN(), alpha),
     );
     let clicked = response.clicked();
     if clicked {
@@ -889,7 +889,7 @@ pub fn list_item(
         cx.theme.game_box(
             ui.painter(),
             band,
-            cx.plate_style(color::FIELD_HOT, 10.0 * cx.s),
+            cx.plate_style(color::FIELD_HOT(), 10.0 * cx.s),
         );
     }
     let pad = rect.height() * 0.4;
@@ -901,11 +901,11 @@ pub fn list_item(
         cx.theme.pic(ui.painter(), Pic::Arrow, mark, Color32::WHITE, true);
     }
     let ink = if selected {
-        Ink::plain(color::ACCENT)
+        Ink::plain(color::ACCENT())
     } else if hovered || marked {
-        Ink::plain(color::TEXT)
+        Ink::plain(color::TEXT())
     } else {
-        Ink::plain(color::DIM)
+        Ink::plain(color::DIM())
     };
     left_ink(
         ui,
@@ -958,7 +958,7 @@ pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) 
             ui.painter(),
             Pic::Arrow,
             arrow,
-            fade(mix(color::CHOSEN, Color32::WHITE, hot), alpha),
+            fade(mix(color::CHOSEN(), Color32::WHITE, hot), alpha),
             sign > 0,
         );
         // Holding the arrow repeats after a short pause; letting go of it then is no step more.
@@ -996,7 +996,7 @@ pub fn stepper(ui: &Ui, cx: &Cx, rect: Rect, id: Id, text: &str, enabled: bool) 
             delta += wheel.signum() as i32;
         }
     }
-    centered_text(ui, cx, middle, text, TEXT * cx.s, fade(color::TEXT, alpha));
+    centered_text(ui, cx, middle, text, TEXT * cx.s, fade(color::TEXT(), alpha));
     delta
 }
 
@@ -1012,9 +1012,9 @@ pub fn path_box(ui: &Ui, cx: &Cx, rect: Rect, path: Option<&str>, hint: &str) {
     match path {
         Some(path) => {
             let fitted = cx.theme.fit_unknown(Face::Body, path, TEXT * cx.s, inner.width());
-            cx.theme.text(ui.painter(), Face::Body, inner.left_center(), Align2::LEFT_CENTER, &fitted, TEXT * cx.s, color::TEXT);
+            cx.theme.text(ui.painter(), Face::Body, inner.left_center(), Align2::LEFT_CENTER, &fitted, TEXT * cx.s, color::TEXT());
         }
-        None => left_text(ui, cx, inner, hint, TEXT * cx.s, color::FAINT),
+        None => left_text(ui, cx, inner, hint, TEXT * cx.s, color::FAINT()),
     }
 }
 
@@ -1024,18 +1024,18 @@ pub fn check_mark(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {
     let painter = ui.painter();
     match check {
         Check::Good(_) => {
-            cx.theme.pic(painter, Pic::Check, rect, color::GOOD, false);
+            cx.theme.pic(painter, Pic::Check, rect, color::GOOD(), false);
         }
         Check::Bad(_) => {
-            cx.theme.pic(painter, Pic::Cross, rect, color::BAD, false);
+            cx.theme.pic(painter, Pic::Cross, rect, color::BAD(), false);
         }
         Check::Warn(_) => {
             if cx.theme.icon(painter, 'Z', rect.expand(rect.height() * 0.1), Color32::WHITE).is_none() {
-                cx.theme.pic(painter, Pic::Cross, rect, color::WARN, false);
+                cx.theme.pic(painter, Pic::Cross, rect, color::WARN(), false);
             }
         }
         Check::Empty | Check::Note(_) => {
-            cx.theme.pic(painter, Pic::Sparkle, rect, color::FAINT, false);
+            cx.theme.pic(painter, Pic::Sparkle, rect, color::FAINT(), false);
         }
     }
 }
@@ -1066,11 +1066,11 @@ pub fn status_line(ui: &Ui, cx: &Cx, rect: Rect, check: &Check) {
     check_mark(ui, cx, mark, check);
     let text_left = rect.left() + STATUS_MARK * cx.s;
     let text = match check {
-        Check::Empty => color::FAINT,
-        Check::Note(_) => color::DIM,
-        Check::Good(_) => mix(color::GOOD, color::TEXT, 0.45),
-        Check::Warn(_) => mix(color::WARN, color::TEXT, 0.35),
-        Check::Bad(_) => mix(color::BAD, color::TEXT, 0.35),
+        Check::Empty => color::FAINT(),
+        Check::Note(_) => color::DIM(),
+        Check::Good(_) => mix(color::GOOD(), color::TEXT(), 0.45),
+        Check::Warn(_) => mix(color::WARN(), color::TEXT(), 0.35),
+        Check::Bad(_) => mix(color::BAD(), color::TEXT(), 0.35),
     };
     for (i, line) in lines.iter().enumerate() {
         let strip = first.translate(vec2(0.0, NOTE_LINE * cx.s * i as f32));
@@ -1113,21 +1113,21 @@ pub fn bind_button(
         0.0
     };
     let mut style = cx.field_style(response.hovered());
-    style.edge = fade(color::CHOSEN, lit(response.hovered()).max(pulse));
+    style.edge = fade(color::CHOSEN(), lit(response.hovered()).max(pulse));
     if held {
-        style.top = color::CHOSEN;
-        style.bottom = color::CHOSEN;
+        style.top = color::CHOSEN();
+        style.bottom = color::CHOSEN();
     }
     cx.theme.game_box(ui.painter(), rect, style);
     let unbound = label.is_empty();
     let text = if listening {
-        color::ACCENT
+        color::ACCENT()
     } else if held {
-        color::ON_ACCENT
+        color::ON_ACCENT()
     } else if unbound {
-        color::FAINT
+        color::FAINT()
     } else {
-        color::TEXT
+        color::TEXT()
     };
     let shown = if listening {
         "Press..."
@@ -1160,7 +1160,7 @@ pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
         Align2::LEFT_CENTER,
         text,
         rect.height() * 0.66,
-        Ink::plain(color::CHOSEN),
+        Ink::plain(color::CHOSEN()),
     );
     cx.theme.check_room(text, drawn, rect);
     let rule = Rect::from_min_max(
@@ -1170,8 +1170,8 @@ pub fn heading(ui: &Ui, cx: &Cx, rect: Rect, text: &str) {
     cx.theme.dotted_line(
         ui.painter(),
         rule,
-        color::RULE,
-        color::RULE,
+        color::RULE(),
+        color::RULE(),
     );
 }
 
@@ -1248,7 +1248,7 @@ pub fn scroll_marker<R>(ui: &Ui, cx: &Cx, out: &ScrollAreaOutput<R>) {
 
     let painter = ui.painter();
     let travel = (offset / range).clamp(0.0, 1.0);
-    let dots = fade(color::FAINT, 0.9);
+    let dots = fade(color::FAINT(), 0.9);
     cx.theme.dotted_line(painter, track, dots, dots);
     let handle = Rect::from_min_size(
         pos2(x - width * 0.5, handle_top(offset)),
@@ -1261,16 +1261,16 @@ pub fn scroll_marker<R>(ui: &Ui, cx: &Cx, out: &ScrollAreaOutput<R>) {
     let held = response.is_pointer_button_down_on();
     let mut style = cx.plate_style(
         if held || response.hovered() {
-            color::SHINE
+            color::SHINE()
         } else {
-            color::CHOSEN
+            color::CHOSEN()
         },
         width * 0.5,
     );
     style.shadow = Color32::from_black_alpha(90);
     style.shadow_offset = vec2(1.0, 1.0) * s;
     cx.theme.game_box(painter, handle, style);
-    let shown = |more: bool| if more { color::CHOSEN } else { fade(color::FAINT, 0.45) };
+    let shown = |more: bool| if more { color::CHOSEN() } else { fade(color::FAINT(), 0.45) };
     cx.theme.scroll_arrow(painter, up, true, shown(travel > 0.001));
     cx.theme.scroll_arrow(painter, down, false, shown(travel < 0.999));
 }
@@ -1437,9 +1437,9 @@ impl Rows {
             pos2(split - 12.0 * self.s, rect.bottom()),
         );
         let color = if enabled {
-            color::TEXT
+            color::TEXT()
         } else {
-            fade(color::TEXT, 0.4)
+            fade(color::TEXT(), 0.4)
         };
         left_text(ui, cx, label_rect, label, TEXT * self.s, color);
         Rect::from_min_max(pos2(split, rect.top()), rect.max)

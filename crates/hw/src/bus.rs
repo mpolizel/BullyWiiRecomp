@@ -182,6 +182,12 @@ pub struct Graphics {
     breakpoint: bool,
     /// Pixel-engine interrupt control: bits 0/1 enable token/finish, bits 2/3 are their flags.
     pe_control: u16,
+    /// The processor's write-gather pipe while the game builds a display list: it reaches
+    /// memory only in bursts of 32 bytes, and what is left of a burst stays in the pipe. The
+    /// 32 empty bytes a list is ended with flush its last burst; the rest of them must not
+    /// land after the list (Rayman Origins keeps vertices there), but go where the pipe is sent
+    /// next, the FIFO.
+    gather: Vec<u8>,
 }
 
 impl Graphics {
@@ -202,7 +208,20 @@ impl Graphics {
             token: 0,
             breakpoint: false,
             pe_control: 0,
+            gather: Vec::with_capacity(32),
         }
+    }
+
+    /// Puts bytes in the gather pipe; returns a burst once it holds 32 of them.
+    fn gather(&mut self, bytes: &[u8]) -> Option<[u8; 32]> {
+        self.gather.extend_from_slice(bytes);
+        if self.gather.len() < 32 {
+            return None;
+        }
+        let mut burst = [0; 32];
+        burst.copy_from_slice(&self.gather[..32]);
+        self.gather.drain(..32);
+        Some(burst)
     }
 
     /// Command-processor control bits: the breakpoint is armed, and reaching it interrupts.
@@ -491,18 +510,31 @@ impl Machine {
         let bytes = value.to_be_bytes();
         let bytes = &bytes[4 - size as usize..];
         if !graphics.gp_linked() {
-            // The game is building a display list: the pipe fills that buffer in memory and the
-            // graphics processor runs it later, when the list is called. Byte by byte, so a
-            // write that crosses the end of the buffer continues at its base.
-            for &byte in bytes {
-                let at = 0x8000_0000 | (graphics.fifo_write & 0x1FFF_FFFF);
-                if sb4_runtime::Mem::is_ram(at, 1) {
-                    self.mem.w8(at, byte);
+            // The game is building a display list: the pipe fills that buffer in memory, a
+            // burst of 32 bytes at a time, and the graphics processor runs it later, when the
+            // list is called. Byte by byte, so a burst that crosses the end of the buffer
+            // continues at its base.
+            if let Some(burst) = graphics.gather(bytes) {
+                for byte in burst {
+                    let at = 0x8000_0000 | (graphics.fifo_write & 0x1FFF_FFFF);
+                    if sb4_runtime::Mem::is_ram(at, 1) {
+                        self.mem.w8(at, byte);
+                    }
+                    graphics.advance_fifo(1);
                 }
-                graphics.advance_fifo(1);
             }
             return;
         }
+        // What was left in the pipe from a display list goes first.
+        let left;
+        let (bytes, size) = if graphics.gather.is_empty() {
+            (bytes, size)
+        } else {
+            let mut all = std::mem::take(&mut graphics.gather);
+            all.extend_from_slice(bytes);
+            left = all;
+            (&left[..], left.len() as u32)
+        };
         let mut markers = Vec::new();
         graphics.stream.write(bytes, self.mem, &mut markers);
         let old = graphics.fifo_write;
@@ -806,6 +838,18 @@ mod tests {
             g.advance_fifo(4);
         }
         assert_eq!(g.fifo_write_register(), 0x0010_0000 | Graphics::FIFO_WRAPPED);
+    }
+
+    #[test]
+    fn a_display_list_reaches_memory_in_bursts_and_its_last_part_stays_in_the_pipe() {
+        let mut g = fifo();
+        // 40 bytes of a list, then the 32 empty bytes GXEndDisplayList ends it with.
+        let bursts: Vec<[u8; 32]> = (0..10u8).map(|n| [n; 4]).chain((0..8).map(|_| [0; 4])).filter_map(|w| g.gather(&w)).collect();
+        assert_eq!(bursts.len(), 2);
+        assert_eq!(bursts[1][..8], [8, 8, 8, 8, 9, 9, 9, 9]);
+        assert!(bursts[1][8..].iter().all(|&b| b == 0));
+        // Eight empty bytes are left, not written after the list.
+        assert_eq!(g.gather, [0; 8]);
     }
 
     #[test]

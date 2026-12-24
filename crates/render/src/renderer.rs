@@ -2697,6 +2697,10 @@ pub struct Renderer {
     streamline: Option<std::rc::Rc<crate::kits::dlss::Dlss>>,
     /// Vsync at half rate: when the next frame may be handed to the screen.
     half_rate_hold: Option<Instant>,
+    /// Pictures handed to the screen that it can show, since the window last asked (see
+    /// [`Renderer::take_seen`]), and when the last of them was handed over.
+    seen: u32,
+    last_seen: Option<Instant>,
     /// An upscaler that works over time, if one is on (see [`upscale`]); the render target's
     /// motion vectors and mask while it is; the draws' register blocks in the picture shown
     /// before, for the next frame drawn, and whether the upscaler is to forget the pictures
@@ -4306,6 +4310,8 @@ impl Renderer {
             anti_lag_unpresented: None,
             streamline,
             half_rate_hold: None,
+            seen: 0,
+            last_seen: None,
             upscale,
             unused_kit,
             framegen,
@@ -7913,6 +7919,21 @@ impl Renderer {
                 streamline.mark(crate::kits::dlss::Marker::PresentEnd);
             }
             let pictures = self.framegen.as_mut().map_or(1, |framegen| framegen.presented(sc, generated));
+            // (A picture the screen's mailbox takes in place of one not yet seen is not one
+            // more seen: see `overlay::replaced`.)
+            if handed_over {
+                let now = Instant::now();
+                let refresh_ms = self.settings.refresh_rate.filter(|hz| *hz > 0).map(|hz| 1000.0 / hz as f32);
+                let replacing = sc.mode == vk::PresentModeKHR::MAILBOX && pictures == 1;
+                let taken_over = match (replacing, refresh_ms, self.last_seen) {
+                    (true, Some(refresh), Some(last)) => crate::overlay::replaced(now.duration_since(last).as_micros() as u64, refresh),
+                    _ => false,
+                };
+                if !taken_over {
+                    self.seen += pictures;
+                    self.last_seen = Some(now);
+                }
+            }
             if sc.low_latency && let Some(low_latency) = &self.gpu.low_latency {
                 let info = vk::SetLatencyMarkerInfoNV::default().present_id(sc.presented).marker(vk::LatencyMarkerNV::PRESENT_END);
                 unsafe { low_latency.set_latency_marker(sc.handle, &info) };
@@ -7942,6 +7963,7 @@ impl Renderer {
                 let total = started.elapsed();
                 let generator = self.framegen.as_ref().filter(|f| f.working(self.swapchain.as_ref())).map(crate::framegen::FrameGen::maker);
                 self.overlay.set_generator(generator);
+                self.overlay.set_replacing(self.swapchain.as_ref().is_some_and(|sc| sc.mode == vk::PresentModeKHR::MAILBOX));
                 self.overlay.presented(total.saturating_sub(waited).as_secs_f32() * 1000.0, waited.as_secs_f32() * 1000.0, draws, triangles, pictures);
                 self.frames[f].timed_at = (queries != vk::QueryPool::null()).then(sb4_perf::now_us);
             }
@@ -8538,6 +8560,11 @@ impl Renderer {
 
     /// Frame generation is at work: a picture is made between each two the game draws
     /// (FaceShip's own interpolation stays off then).
+    /// How many pictures the screen could show since this was asked last.
+    pub fn take_seen(&mut self) -> u32 {
+        std::mem::take(&mut self.seen)
+    }
+
     pub fn generates_frames(&self) -> bool {
         self.framegen.as_ref().is_some_and(|f| f.working(self.swapchain.as_ref()))
     }

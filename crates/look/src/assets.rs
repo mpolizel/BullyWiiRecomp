@@ -1379,6 +1379,8 @@ pub fn load_menu(game: &GameDir, overrides: &ThemeOverrides) -> ThemeAssets {
     assets.worlds = load_world_skies(game, 1);
     assets.kit = load_kit(game);
     load_sounds(game, overrides, &mut assets);
+    // A game without Galaxy's pieces: the engine's own, so that the menu still opens.
+    crate::neutral::fill(&mut assets);
     assets
 }
 

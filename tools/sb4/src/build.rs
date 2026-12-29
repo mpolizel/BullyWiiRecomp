@@ -866,7 +866,7 @@ fn recompile_for(root: &Path, game: &Path) -> AnyResult<()> {
         return Ok(());
     }
     forget_stamp(&code);
-    recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config, region_map(game, &config)?, None)?;
+    recompile(&load_dol(game)?, &code, RECOMPILE_PARTS, &config, region_map(game, &config)?, None, None)?;
     if let Some(stamp) = &stamp {
         // Kept for the next build, which skips the whole step when nothing it depends on changed.
         let _ = std::fs::write(code.join(CODE_STAMP), stamp);

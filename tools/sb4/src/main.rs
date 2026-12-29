@@ -445,7 +445,7 @@ fn run(raw: &[String]) -> AnyResult<()> {
             let parts = args.flags.get("parts").map(|s| s.parse::<usize>()).transpose()?.unwrap_or(96);
             let config = args.flags.get("config").map(String::as_str).unwrap_or("game/sb4.cfg");
             let region = region_map(Path::new(pos(0, "main.dol path")?), Path::new(config))?;
-            recompile(&dol, Path::new(out), parts, Path::new(config), region, None)
+            recompile(&dol, Path::new(out), parts, Path::new(config), region, None, None)
         }
         "functions" if args.flags.contains_key("from") => {
             let dol = load_dol(Path::new(pos(0, "main.dol path")?))?;
@@ -528,7 +528,7 @@ pub(crate) fn recompile_game(disc: &Path, game: &Path, root: &Path) -> AnyResult
         Err(_) => sb4_recomp::RegionMap::itself(&id),
     };
     let runtime = root.join("crates").join("runtime").display().to_string().replace('\\', "/");
-    recompile(&load_dol(disc)?, &game.join("code"), 96, &game.join("game.cfg"), region, Some(runtime))
+    recompile(&load_dol(disc)?, &game.join("code"), 96, &game.join("game.cfg"), region, Some(runtime), Some(disc))
 }
 
 /// The engine a game's folder is built against: the folder two above it (`games/<game>`), where
@@ -932,7 +932,26 @@ fn region_of(root: &Path, game: &Path) -> AnyResult<Region> {
     Ok(Region::from_game_id(&map.game).ok_or_else(|| format!("{} is not a version of the game that is known", map.game))?)
 }
 
-fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path, region: sb4_recomp::RegionMap, runtime: Option<String>) -> AnyResult<()> {
+/// Links the disc's modules that `config` names, and puts their sections in `folder`/modules, as
+/// its `text` and `data` lines would name them.
+fn link_modules(config: &mut sb4_recomp::Config, disc: &Path, folder: &Path) -> AnyResult<()> {
+    use sb4_recomp::rel;
+    let mut modules = Vec::new();
+    for (base, bss, file) in &config.linked {
+        let path = disc.join("files").join(file);
+        modules.push(rel::Module { file: std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?, base: *base, bss: *bss });
+    }
+    std::fs::create_dir_all(folder.join("modules"))?;
+    for section in rel::link(&modules)? {
+        let kind = if section.code { "text" } else { "data" };
+        let name = format!("modules/{}-{}-{kind}-{:08x}.bin", section.module, section.index, section.address);
+        std::fs::write(folder.join(&name), &section.bytes)?;
+        config.modules.push((section.code, section.address, name));
+    }
+    Ok(())
+}
+
+fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path, region: sb4_recomp::RegionMap, runtime: Option<String>, disc: Option<&Path>) -> AnyResult<()> {
     let started = std::time::Instant::now();
     println!("Version:        {}", region.game);
     let config = if config_path.is_file() {
@@ -945,6 +964,10 @@ fn recompile(dol: &Dol, out: &Path, parts: usize, config_path: &Path, region: sb
     };
     // A module's sections, from files beside the config: recompiled with the program's own.
     let mut config = config;
+    if !config.linked.is_empty() {
+        let disc = disc.ok_or_else(|| format!("{}: its modules are linked from the game's extracted folder", config_path.display()))?;
+        link_modules(&mut config, disc, config_path.parent().unwrap_or(Path::new(".")))?;
+    }
     let mut with_modules;
     let dol = if config.modules.is_empty() {
         dol

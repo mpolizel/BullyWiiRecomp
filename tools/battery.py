@@ -221,6 +221,7 @@ def check(game):
     for p in points:
         want = live / f"{p}.png"
         if not want.exists():
+            lines.append(f"  reach  {p:6}: NOT CHECKED, no reference (run `record {game}`)")
             continue
         target = grey(want)
         near = [(distance(target, grey(f)), n) for n, f in shots.items() if abs(n - p) <= SLACK]
@@ -247,7 +248,8 @@ def check(game):
         good = mean < SAME
         ok &= good
         lines.append(f"  drawn  {p:6}: {'ok  ' if good else 'FAIL'} mean {mean:.3f}, worst pixel {worst}")
-    lines.insert(0, f"{game}: {'ok' if ok else 'FAILED'} (exit {code}, {time.time() - t:.0f} s)")
+    unchecked = sum("NOT CHECKED" in line for line in lines)
+    lines.insert(0, f"{game}: {'FAILED' if not ok else f'ok, but {unchecked} points not checked' if unchecked else 'ok'} (exit {code}, {time.time() - t:.0f} s)")
     if ok:
         # Hundreds of megabytes of pictures: kept only to look at what failed.
         shutil.rmtree(out, ignore_errors=True)

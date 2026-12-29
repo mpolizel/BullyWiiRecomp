@@ -8,6 +8,7 @@
 //! noreturn 805b5b70              # calls to this never come back: return right after them
 //! idle     805bccb8              # this branch is an idle spin: wait for an interrupt instead
 //! hook     805b5b70 os_load_context   # route this function to `hle_os_load_context`
+//! module   8050bf60 809b8f20 rel/StaticR.rel   # a module of the disc's `files`: where it loads, its uninitialised data
 //! text     80801fa4 modules/1-1-text-80801fa4.bin   # a module's code, linked where it loads
 //! data     80cae240 modules/1-2-data-80cae240.bin   # and its data
 //! patch    80825870 28000001     # recompile this instruction as another
@@ -15,9 +16,11 @@
 //! intro    80453828 388de030     # a patch that skips an opening warning, unless the player says not
 //! ```
 //!
-//! A module's sections (`text`, `data`) are files beside the config, written by the game as it
-//! ran (`SB4_DUMP_MODULES`): its code is recompiled with the rest, and runs as recompiled only
-//! while the module is in memory where and as it was then.
+//! A `module` is linked from the disc's own file (see `rel.rs`). One that cannot be is given by its
+//! sections (`text`, `data`), files beside the config written by the game as it ran
+//! (`SB4_DUMP_MODULES`; a player has none, so not for a release). Either way its code is
+//! recompiled with the rest, and runs as recompiled only while it is in memory where and as it
+//! was then.
 //!
 //! A hooked function is still generated, as `orig_fn_<address>`, so the hook can call it.
 //!
@@ -35,6 +38,9 @@ pub struct Config {
     pub hooks: BTreeMap<u32, String>,
     /// A module's sections: whether it is code, where it is, and its file.
     pub modules: Vec<(bool, u32, String)>,
+    /// Modules to link from the disc: where each loads, where its uninitialised data is, and its
+    /// file in the disc's `files`.
+    pub linked: Vec<(u32, u32, String)>,
     /// Instructions recompiled as others: where, and the one in their place. The game's code in
     /// memory stays its own (and is what is checked against), only the recompiled code differs.
     pub patches: BTreeMap<u32, u32>,
@@ -92,6 +98,12 @@ impl Config {
                     let (old, new) = (word()?, word()?);
                     config.pokes.push((addr, old, new));
                 }
+                "module" => {
+                    let bss = words.next().ok_or_else(|| err("missing address of its data"))?;
+                    let bss = u32::from_str_radix(bss.trim_start_matches("0x"), 16).map_err(|_| err("bad address"))?;
+                    let file = words.next().ok_or_else(|| err("missing file"))?;
+                    config.linked.push((addr, bss, file.to_string()));
+                }
                 "text" | "data" => {
                     let file = words.next().ok_or_else(|| err("missing file"))?;
                     config.modules.push((directive == "text", addr, file.to_string()));
@@ -115,6 +127,7 @@ impl Config {
             hooks: self.hooks.iter().map(|(addr, name)| Ok((at(addr)?, name.clone()))).collect::<Result<_, String>>()?,
             // A module is linked where that version loads it, so its own files say where.
             modules: self.modules.clone(),
+            linked: self.linked.clone(),
             pokes: self.pokes.clone(),
             intro: self.intro.iter().map(at).collect::<Result<_, String>>()?,
             patches: self.patches.iter().map(|(addr, word)| Ok((at(addr)?, *word))).collect::<Result<_, String>>()?,
@@ -129,13 +142,14 @@ mod tests {
     #[test]
     fn parses_all_directives() {
         let c = Config::parse(
-            "# comment\nentry 805bcc60\nnoreturn 0x805b5b70 # trailing\n\nidle 805bccb8\nhook 805b5b70 os_load_context\n",
+            "# comment\nentry 805bcc60\nnoreturn 0x805b5b70 # trailing\n\nidle 805bccb8\nhook 805b5b70 os_load_context\nmodule 8050bf60 809b8f20 rel/a.rel\n",
         )
         .unwrap();
         assert!(c.entries.contains(&0x805b_cc60));
         assert!(c.noreturn.contains(&0x805b_5b70));
         assert!(c.idle.contains(&0x805b_ccb8));
         assert_eq!(c.hooks[&0x805b_5b70], "os_load_context");
+        assert_eq!(c.linked, [(0x8050_bf60, 0x809b_8f20, "rel/a.rel".to_string())]);
     }
 
     #[test]

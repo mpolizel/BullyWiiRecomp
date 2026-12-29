@@ -387,8 +387,10 @@ rows apply (second player, tilting, the hero's drop shadow), and how a shake is 
 2. **OS addresses** are found by comparing with a known game (`tools/find-like.py`); they could be
    found by signature without one.
 3. **Modules** (REL, RSO) loaded at run time are run by the interpreter from memory when the
-   game says it loads them (`Port::loads_modules`). A REL can be recompiled with the rest:
-   `SB4_DUMP_MODULES=<folder>` writes each linked module's sections as the game runs (from the
+   game says it loads them (`Port::loads_modules`). A REL can be recompiled with the rest: a
+   `module` line in game.cfg links it from the disc's own file (`crates/recomp/src/rel.rs`; the
+   result is the same, byte for byte, as what the console's OS leaves in memory). Where it loads is
+   found with `SB4_DUMP_MODULES=<folder>`, which writes each linked module's sections as the game runs (from the
    OS's list at 800030c8), and `text`/`data` lines in game.cfg take them into the recompile.
    Its functions start as run from memory, and each runs as recompiled from the first call at
    which its code in memory is the same as then (`linked_module_function` in the interpreter);
@@ -397,9 +399,8 @@ rows apply (second player, tilting, the hero's drop shadow), and how a shake is 
    a fifth; the other two gained little: what weighs in Mario Kart's race is a sound thread's mixing
    on the CPU (801b4d08 and 801b5194, called from StaticR's 8054ccd4: paired singles over 16-bit
    samples), in the DOL and recompiled either way. Those loads were made cheaper for every game (a table
-   of the 64 scale factors, inline): the race's game thread went from 10.2 to 8.8 ms a frame. The dumps
-   are the game's own code, kept in `games/*/modules` (git-ignored), and depend on where the
-   game loads the module: linking it from the disc's file instead would need neither. RSO
+   of the 64 scale factors, inline): the race's game thread went from 10.2 to 8.8 ms a frame. What is
+   linked is the game's own code, kept in `games/*/modules` (git-ignored). RSO
    modules (Donkey Kong Country Returns) are not dumped yet.
 4. **Sound.** The DSP programs of Nintendo's own games (`crates/audio/src/dac`) and the Wii's AX
    (`crates/audio/src/ax.rs`, its newer versions only; not the GameCube's AX, nor AX's compressor,

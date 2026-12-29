@@ -194,6 +194,7 @@ crates/recomp/src/codegen.rs
 crates/recomp/src/config.rs
 crates/recomp/src/lib.rs
 crates/recomp/src/region.rs
+crates/recomp/src/rel.rs
 crates/render/Cargo.toml
 crates/render/examples/display_modes.rs
 crates/render/examples/gpu_probe.rs

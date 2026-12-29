@@ -134,6 +134,7 @@ impl Wii {
             Action::DpadDown => Wii::DpadDown,
             Action::DpadLeft | Action::DpadRight => Wii::Dpad,
             Action::Shake => Wii::Remote,
+            Action::NunchukShake => Wii::Nunchuk,
         }
     }
 
@@ -523,7 +524,7 @@ fn rounded_box(p: (f32, f32), center: (f32, f32), half: (f32, f32), radius: f32)
 
 impl Bitmap {
     /// Fills where `distance` is negative, with a soft edge one pixel wide.
-    fn fill(&mut self, color: [u8; 3], distance: impl Fn((f32, f32)) -> f32) {
+    pub fn fill(&mut self, color: [u8; 3], distance: impl Fn((f32, f32)) -> f32) {
         for y in 0..self.height {
             for x in 0..self.width {
                 let d = distance((x as f32 + 0.5, y as f32 + 0.5));
@@ -831,6 +832,112 @@ impl Art {
             ink: two_ink,
             made: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// The engine's own art, for a game that has none of Galaxy's fonts: pale buttons with a dark
+    /// rim, drawn at four times the size of Galaxy's, and the letters of [`crate::neutral`].
+    pub fn engine() -> Art {
+        const SCALE: u32 = 4;
+        const INK: [u8; 3] = [44, 46, 52];
+        let s = SCALE as f32;
+        let cell = (36 * SCALE, 35 * SCALE);
+        // A shape on a picture of its own size, shaded from top to bottom, with its rim.
+        let button = |w: f32, h: f32, shape: &dyn Fn((f32, f32)) -> f32| -> Bitmap {
+            let (w, h) = (w * s, h * s);
+            let mut art = Bitmap::new(w as u32, h as u32);
+            art.fill(WHITE, shape);
+            for p in 0..art.width * art.height {
+                let (x, y) = (p % art.width, p / art.width);
+                let [r, g, b, a] = art.at(x, y);
+                let shade = 1.0 - 0.24 * (y as f32 / h).powi(2);
+                art.set(x, y, [(r as f32 * shade) as u8, (g as f32 * shade) as u8, (b as f32 * shade) as u8, a]);
+            }
+            art.stroke([24, 25, 28], 2.0 * s, |p| shape(p) + s);
+            art
+        };
+        let blank = |art: Bitmap, cap: f32| Blank { center: (art.width as f32 * 0.5, art.height as f32 * 0.5), cap: cap * s, art };
+        let disc = |r: f32| move |p: (f32, f32)| ((p.0 - r * s).powi(2) + (p.1 - r * s).powi(2)).sqrt() - r * s;
+        let round = blank(button(28.0, 28.0, &disc(14.0)), 14.0);
+        let key = blank(button(27.0, 23.0, &|p| rounded_box(p, (13.5 * s, 11.5 * s), (13.5 * s, 11.5 * s), 5.0 * s)), 13.0);
+        // A trigger: round at the top, nearly square at its foot.
+        let trigger = blank(
+            button(28.0, 28.0, &|p| rounded_box(p, (14.0 * s, 14.0 * s), (14.0 * s, 14.0 * s), if p.1 < 14.0 * s { 11.0 } else { 4.0 } * s)),
+            17.0,
+        );
+        let mut stick = button(29.0, 29.0, &disc(14.5));
+        stick.stroke([120, 122, 130], 1.4 * s, |p| ((p.0 - 14.5 * s).powi(2) + (p.1 - 10.6 * s).powi(2)).sqrt() - 9.6 * s);
+        let cross = |p: (f32, f32)| {
+            let c = (14.5 * s, 14.5 * s);
+            rounded_box(p, c, (14.5 * s, 5.2 * s), 2.0 * s).min(rounded_box(p, c, (5.2 * s, 14.5 * s), 2.0 * s))
+        };
+        let dpad = |lit: Option<f32>| {
+            let mut art = button(29.0, 29.0, &cross);
+            if let Some(y) = lit {
+                art.fill(LIT, |p| rounded_box(p, (14.5 * s, y * s), (3.0 * s, 3.4 * s), s));
+            }
+            art
+        };
+        // The Wii Remote and the Nunchuk, plainly.
+        let mut remote = button(12.0, 32.0, &|p| rounded_box(p, (6.0 * s, 16.0 * s), (6.0 * s, 16.0 * s), 2.0 * s));
+        remote.fill(INK, |p| ((p.0 - 6.0 * s).powi(2) + (p.1 - 12.0 * s).powi(2)).sqrt() - 2.0 * s);
+        let nunchuk = button(18.0, 28.0, &|p| {
+            rounded_box(p, (9.0 * s, 9.0 * s), (9.0 * s, 9.0 * s), 8.0 * s).min(rounded_box(p, (9.0 * s, 18.0 * s), (6.0 * s, 10.0 * s), 5.0 * s))
+        });
+        let letters = Letters::new(&crate::neutral::title_font("prompts", 32.0 * s), false);
+        let lettered = |blank: &Blank, text: &str| {
+            let mut art = blank.art.clone();
+            let room = art.width as f32 - 8.0 * s;
+            letters.write(&mut art, text, blank.center, blank.cap, room, INK);
+            art
+        };
+        let cells = Wii::ALL
+            .into_iter()
+            .map(|wii| {
+                let art = match wii {
+                    Wii::A => lettered(&round, "A"),
+                    Wii::B => lettered(&trigger, "B"),
+                    Wii::C => lettered(&round, "C"),
+                    Wii::Z => lettered(&key, "Z"),
+                    Wii::One => lettered(&round, "1"),
+                    Wii::Two => lettered(&round, "2"),
+                    Wii::Plus => lettered(&round, "+"),
+                    Wii::Minus => lettered(&round, "-"),
+                    Wii::Stick => stick.clone(),
+                    Wii::DpadUp => dpad(Some(5.0)),
+                    Wii::DpadDown => dpad(Some(24.0)),
+                    Wii::Remote => remote.clone(),
+                    Wii::Nunchuk => nunchuk.clone(),
+                    _ => dpad(None),
+                };
+                let mut picture = Bitmap::new(cell.0, cell.1);
+                picture.lay(&art, (cell.0 - art.width) as i32 / 2, (cell.1 - art.height) as i32 / 2);
+                (wii, Cell { picture, glyph_width: cell.0 })
+            })
+            .collect();
+        Art { scale: SCALE, cell, cells, round, key, trigger, letters, ink: INK, made: Mutex::new(HashMap::new()) }
+    }
+
+    /// Several pictures side by side with a plus between each, as one: buttons pressed together.
+    pub fn together(&self, symbols: &[Symbol]) -> Bitmap {
+        let pictures: Vec<Bitmap> = symbols.iter().map(|&s| self.symbol(s)).collect();
+        let height = pictures.iter().map(|p| p.height).max().unwrap_or(1);
+        let (gap, arm) = (self.px(2.0) as u32, self.px(4.0));
+        let between = gap * 2 + (arm * 2.0) as u32;
+        let width = pictures.iter().map(|p| p.width).sum::<u32>() + between * pictures.len().saturating_sub(1) as u32;
+        let mut out = Bitmap::new(width.max(1), height);
+        let mut x = 0;
+        for (i, picture) in pictures.iter().enumerate() {
+            if i > 0 {
+                let c = ((x + between / 2) as f32, height as f32 * 0.5);
+                let plus = |p: (f32, f32)| segment(p, (c.0 - arm, c.1), (c.0 + arm, c.1)).min(segment(p, (c.0, c.1 - arm), (c.0, c.1 + arm)));
+                out.fill(OUTLINE, |p| plus(p) - self.px(2.2));
+                out.fill(WHITE, |p| plus(p) - self.px(1.1));
+                x += between;
+            }
+            out.lay(picture, x as i32, ((height - picture.height) / 2) as i32);
+            x += picture.width;
+        }
+        out
     }
 
     /// How many times the game's own size this art is: 1, or 4 from the HD texture pack.
@@ -1690,6 +1797,24 @@ mod tests {
         assert!((blank.cap - 11.0).abs() <= 1.0, "{}", blank.cap);
         assert!((blank.center.0 - before.width as f32 * 0.5).abs() <= 1.0 && (blank.center.1 - before.height as f32 * 0.5).abs() <= 1.0);
         assert!(ink.iter().all(|&c| c < 84), "{ink:?}");
+    }
+
+    /// The engine's own art draws every input too, its letters on its buttons.
+    #[test]
+    fn the_engine_art_has_every_picture() {
+        let art = Art::engine();
+        let dark = |b: &Bitmap| b.rgba.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128 && luma(**p) < 112.0).count();
+        for kind in [PadKind::Xbox, PadKind::PlayStation, PadKind::Switch] {
+            for button in [PadButton::South, PadButton::West, PadButton::LeftTrigger, PadButton::RightTrigger2, PadButton::Start, PadButton::DPadUp] {
+                let picture = art.symbol(Symbol::Pad(kind, GamepadBind::Button(button)));
+                assert!(solid(&picture) > 2000 && picture.width <= art.cell().0, "{kind:?} {button:?}");
+            }
+        }
+        let blank_key = dark(&art.key.art);
+        assert!(dark(&art.symbol(Symbol::Pad(PadKind::Xbox, GamepadBind::Button(PadButton::LeftTrigger)))) > blank_key + 300, "its letters are there");
+        let one = art.symbol(Symbol::Stick(true));
+        let both = art.together(&[Symbol::Stick(true), Symbol::Stick(false)]);
+        assert!(both.width > one.width * 2 && both.height == one.height);
     }
 
     #[test]

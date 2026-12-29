@@ -123,6 +123,7 @@ crates/input/src/scancode.rs
 crates/input/src/sdl.rs
 crates/input/src/tilt.rs
 crates/input/src/wiimote/darwin.rs
+crates/input/src/wiimote/gyro.rs
 crates/input/src/wiimote/link.rs
 crates/input/src/wiimote/mod.rs
 crates/input/src/wiimote/own.rs
@@ -279,6 +280,7 @@ crates/settings/src/bindings.rs
 crates/settings/src/built.rs
 crates/settings/src/lib.rs
 crates/settings/src/play.rs
+crates/settings/src/profile.rs
 crates/settings/src/region.rs
 crates/xr/Cargo.toml
 crates/xr/src/controls.rs
@@ -290,6 +292,7 @@ games/bully/Cargo.lock
 games/bully/Cargo.toml
 games/bully/game.cfg
 games/bully/src/main.rs
+games/bully/src/words.rs
 launcher/Cargo.toml
 launcher/README.md
 launcher/build.rs

@@ -480,6 +480,11 @@ pub fn request_state_dump() {
     machine().irq.request_attention();
 }
 
+/// The next frame's commands are written to a file, where `SB4_RECORD` names a folder.
+pub fn record_next_frame() {
+    sb4_gx::record::ask();
+}
+
 /// VR's full dive: the head's turn the game's camera is turned by now (see
 /// `sb4_gx::frame::set_vr_head`).
 pub fn set_vr_head(head: Option<[f32; 4]>) {

@@ -40,6 +40,11 @@ pub fn font_of(name: &str, height: f32, text: impl IntoIterator<Item = char>) ->
     draw_font(MEDIUM, name, height, text)
 }
 
+/// [`font_of`] in the bold weight.
+pub fn title_font_of(name: &str, height: f32, text: impl IntoIterator<Item = char>) -> BitmapFont {
+    draw_font(BOLD, name, height, text)
+}
+
 fn draw_font(face: &[u8], name: &str, height: f32, text: impl IntoIterator<Item = char>) -> BitmapFont {
     let face = FontRef::try_from_slice(face).expect("the engine's own font");
     // (ab_glyph's scale is the font's whole line height, ascent to descent; the em is drawn at

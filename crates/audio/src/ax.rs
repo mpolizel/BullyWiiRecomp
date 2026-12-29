@@ -24,6 +24,10 @@ const DSP_YIELD: u32 = 0xDCD1_0002;
 const SAMPLES: usize = 96;
 /// Wii Remote speaker samples in one list (6 kHz).
 const WM_SAMPLES: usize = 18;
+/// Milliseconds in one list.
+const LIST_MS: usize = 3;
+/// The most changes a voice's list of them holds.
+const UPDATES: usize = 32;
 
 /// The versions of the program implemented here, by Dolphin's hash of its code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,14 +36,26 @@ enum Version {
     New,
     /// 0xd9c4bf34, 0xadbc06bd: a smaller high-pass filter in its place.
     HighPass,
+    /// 0xfa450138, 0x7699af32: the first one. As [`Version::HighPass`], but a voice can change in
+    /// the middle of a list, once a millisecond, and the list's commands are numbered otherwise.
+    Old,
+}
+
+impl Version {
+    /// The version with this hash.
+    fn of(hash: u32) -> Option<Version> {
+        match hash {
+            0x4cc5_2064 | 0x3471_12ba => Some(Version::New),
+            0xd9c4_bf34 | 0xadbc_06bd => Some(Version::HighPass),
+            0xfa45_0138 | 0x7699_af32 => Some(Version::Old),
+            _ => None,
+        }
+    }
 }
 
 /// The games' AX programs this module runs, by hash.
 pub fn identify(hash: u32) -> Option<&'static str> {
-    match hash {
-        0x4cc5_2064 | 0x3471_12ba | 0xd9c4_bf34 | 0xadbc_06bd => Some("AX (Wii)"),
-        _ => None,
-    }
+    Version::of(hash).map(|version| if version == Version::Old { "AX (Wii, the first)" } else { "AX (Wii)" })
 }
 
 /// Word offsets in a voice parameter block (as these versions keep it in memory).
@@ -88,31 +104,62 @@ mod pb {
 /// A voice parameter block read from memory.
 struct Pb {
     w: [u16; pb::WORDS],
-    /// Words between the filter and the Wii Remote part that this version does not have.
-    shift: usize,
+    /// [`Version::Old`] only: how many changes each millisecond makes to the voice, and where they
+    /// are (two words). In memory these come before the volume envelope.
+    updates: [u16; LIST_MS + 2],
+    version: Version,
 }
 
 impl Pb {
-    fn read(mem: Mem, addr: u32, version: Version) -> Pb {
-        let shift = if version == Version::New { 0 } else { 6 };
-        let mut w = [0u16; pb::WORDS];
-        for (i, word) in w.iter_mut().enumerate().take(pb::WORDS - shift) {
-            *word = mem.r16(addr + 2 * i as u32);
+    /// Words a block takes in memory.
+    fn words(version: Version) -> usize {
+        match version {
+            Version::New => pb::WORDS,
+            Version::HighPass => pb::WORDS - 6,
+            Version::Old => pb::WORDS - 6 + LIST_MS + 2,
         }
-        let mut pb = Pb { w: [0; pb::WORDS], shift };
-        // Memory word i holds field word i, except past the high-pass filter, where it holds
-        // field word i + shift.
-        for i in 0..pb::WORDS - shift {
-            let field = if shift != 0 && i >= pb::BIQUAD + 4 { i + shift } else { i };
-            pb.w[field] = w[i];
+    }
+
+    /// Where word `i` of a block in memory is kept.
+    fn word(&mut self, i: usize) -> &mut u16 {
+        let updates = if self.version == Version::Old { self.updates.len() } else { 0 };
+        if (pb::VOLUME..pb::VOLUME + updates).contains(&i) {
+            return &mut self.updates[i - pb::VOLUME];
+        }
+        let field = if i < pb::VOLUME { i } else { i - updates };
+        // The high-pass filter is six words smaller than the biquad.
+        let gap = if self.version != Version::New && field >= pb::BIQUAD + 4 { 6 } else { 0 };
+        &mut self.w[field + gap]
+    }
+
+    fn read(mem: Mem, addr: u32, version: Version) -> Pb {
+        let mut pb = Pb { w: [0; pb::WORDS], updates: [0; LIST_MS + 2], version };
+        for i in 0..Pb::words(version) {
+            *pb.word(i) = mem.r16(addr + 2 * i as u32);
         }
         pb
     }
 
-    fn write(&self, mem: Mem, addr: u32) {
-        for i in 0..pb::WORDS - self.shift {
-            let field = if self.shift != 0 && i >= pb::BIQUAD + 4 { i + self.shift } else { i };
-            mem.w16(addr + 2 * i as u32, self.w[field]);
+    fn write(&mut self, mem: Mem, addr: u32) {
+        for i in 0..Pb::words(self.version) {
+            mem.w16(addr + 2 * i as u32, *self.word(i));
+        }
+    }
+
+    /// Makes the changes asked for at millisecond `ms`: pairs of a word's place in the block and
+    /// its new value.
+    fn update(&mut self, mem: Mem, ms: usize) {
+        let first: usize = self.updates[..ms].iter().map(|&n| n as usize).sum();
+        let end = first + self.updates[ms] as usize;
+        if end > UPDATES {
+            return;
+        }
+        let at = (self.updates[LIST_MS] as u32) << 16 | self.updates[LIST_MS + 1] as u32;
+        for i in first..end {
+            let place = mem.r16(at + 4 * i as u32) as usize;
+            if place < Pb::words(self.version) {
+                *self.word(place) = mem.r16(at + 4 * i as u32 + 2);
+            }
         }
     }
 
@@ -366,7 +413,7 @@ pub struct Ax {
 impl Ax {
     /// The program, for the version with this hash (see [`identify`]).
     pub fn new(hash: u32) -> Ax {
-        let version = if matches!(hash, 0xd9c4_bf34 | 0xadbc_06bd) { Version::HighPass } else { Version::New };
+        let version = Version::of(hash).unwrap_or(Version::New);
         Ax {
             version,
             list_size: None,
@@ -412,14 +459,26 @@ impl Ax {
     }
 
     fn run_list(&mut self, list: &[u16], mem: Mem, out: &mut Vec<Mail>) {
+        let old = self.version == Version::Old;
+        let end = if old { 0x0F } else { 0x0E };
+        let mut voices = 0;
         let mut i = 0;
         let mut next = || {
-            let w = list.get(i).copied().unwrap_or(0x0E);
+            let w = list.get(i).copied().unwrap_or(end);
             i += 1;
             w
         };
         loop {
-            let cmd = next();
+            let mut cmd = next();
+            // The first version gives the voices' address in a command of its own (4), and those
+            // from there on are the later versions' one further.
+            if old && cmd == 4 {
+                voices = (next() as u32) << 16 | next() as u32;
+                continue;
+            }
+            if old && cmd > 4 {
+                cmd -= 1;
+            }
             let mut addr = || (next() as u32) << 16 | next() as u32;
             match cmd {
                 0x00 => {
@@ -431,7 +490,7 @@ impl Ax {
                     self.add_to_lr(mem, cmd, a);
                 }
                 0x04 => {
-                    let a = addr();
+                    let a = if old { voices } else { addr() };
                     self.process_voices(mem, a);
                 }
                 0x05..=0x07 => {
@@ -454,7 +513,7 @@ impl Ax {
                     }
                 }
                 0x0B | 0x0C => {
-                    let volume = next();
+                    let volume = if old { 0x8000 } else { next() };
                     let (surround, lr) = ((next() as u32) << 16 | next() as u32, (next() as u32) << 16 | next() as u32);
                     self.output(mem, lr, surround, volume, cmd == 0x0C);
                     out.push((DSP_SYNC, true));
@@ -525,25 +584,36 @@ impl Ax {
         let mut guard = 0;
         while at != 0 && guard < 512 {
             let mut pb = Pb::read(mem, at, self.version);
-            self.process_voice(mem, &mut pb);
+            if pb.updates[..LIST_MS].iter().any(|&n| n != 0) {
+                for ms in 0..LIST_MS {
+                    pb.update(mem, ms);
+                    self.process_voice(mem, &mut pb, ms, 1);
+                }
+            } else {
+                self.process_voice(mem, &mut pb, 0, LIST_MS);
+            }
             pb.write(mem, at);
             at = pb.get32(pb::NEXT);
             guard += 1;
         }
     }
 
-    fn process_voice(&mut self, mem: Mem, pb: &mut Pb) {
+    /// Adds `count` milliseconds of the voice to the mixes, from the list's millisecond `first`.
+    fn process_voice(&mut self, mem: Mem, pb: &mut Pb, first: usize, count: usize) {
         if pb.w[pb::RUNNING] != 1 {
             return;
         }
+        let place = first * SAMPLES / LIST_MS..(first + count) * SAMPLES / LIST_MS;
+        let wm_place = first * WM_SAMPLES / LIST_MS..(first + count) * WM_SAMPLES / LIST_MS;
         let mut samples = [0i16; SAMPLES];
+        let samples = &mut samples[..place.len()];
         let mut acc = Accelerator::setup(pb);
         let mut last = [0i16; 4];
         for (k, l) in last.iter_mut().enumerate() {
             *l = pb.s(pb::LAST_SAMPLES + k);
         }
         let (frac, ratio, src_type) = (pb.w[pb::FRAC] as u32, pb.get32(pb::RATIO), pb.w[pb::SRC_TYPE]);
-        let pos = resample(|| acc.read_sample(mem, pb), &mut samples, &mut last, frac, ratio, src_type);
+        let pos = resample(|| acc.read_sample(mem, pb), samples, &mut last, frac, ratio, src_type);
         pb.w[pb::FRAC] = pos as u16;
         for (k, l) in last.iter().enumerate() {
             pb.w[pb::LAST_SAMPLES + k] = *l as u16;
@@ -560,10 +630,10 @@ impl Ax {
         pb.w[pb::VOLUME] = volume;
 
         if pb.w[pb::LPF_ON] != 0 {
-            low_pass(&mut samples, pb, pb::LPF_ON);
+            low_pass(samples, pb, pb::LPF_ON);
         }
         if self.version == Version::New && pb.w[pb::BIQUAD] != 0 {
-            biquad(&mut samples, pb, pb::BIQUAD);
+            biquad(samples, pb, pb::BIQUAD);
         }
         for w in &mut pb.w[pb::DPOP..pb::DPOP + 12] {
             *w = 0;
@@ -582,7 +652,7 @@ impl Ax {
                 }
                 let mixer = pb::MIXER + 2 * if side < 2 { 2 * bus + side } else { 8 + bus };
                 let dpop = pb::DPOP + side * 4 + bus;
-                mix_add(&mut self.mix[bus][side], &samples, pb, mixer, dpop, ramp);
+                mix_add(&mut self.mix[bus][side][place.clone()], samples, pb, mixer, dpop, ramp);
             }
         }
 
@@ -590,12 +660,13 @@ impl Ax {
             let iir = pb::REMOTE_IIR;
             match pb.w[iir] {
                 0 => {}
-                2 if self.version == Version::New => biquad(&mut samples, pb, iir),
+                2 if self.version == Version::New => biquad(samples, pb, iir),
                 2 => {}
-                _ if self.version == Version::New => low_pass(&mut samples, pb, iir),
+                _ if self.version == Version::New => low_pass(samples, pb, iir),
                 _ => {}
             }
             let mut wm = [0i16; WM_SAMPLES];
+            let wm = &mut wm[..wm_place.len()];
             let mut last = [0i16; 4];
             for (k, l) in last.iter_mut().enumerate() {
                 *l = pb.s(pb::REMOTE_LAST + k);
@@ -607,7 +678,7 @@ impl Ax {
                     n += 1;
                     s
                 },
-                &mut wm,
+                wm,
                 &mut last,
                 pb.w[pb::REMOTE_FRAC] as u32,
                 0x55555,
@@ -623,7 +694,7 @@ impl Ax {
             for ch in 0..8 {
                 let bits = control >> (2 * ch) & 3;
                 if bits != 0 {
-                    mix_add(&mut self.wm[ch], &wm, pb, pb::REMOTE_MIXER + 2 * ch, pb::REMOTE_DPOP + dpop_of[ch], bits & 2 != 0);
+                    mix_add(&mut self.wm[ch][wm_place.clone()], wm, pb, pb::REMOTE_MIXER + 2 * ch, pb::REMOTE_DPOP + dpop_of[ch], bits & 2 != 0);
                 }
             }
         }
@@ -789,5 +860,42 @@ mod tests {
         run(&mut ax, mem);
         assert_eq!(mem.r16(PB + 2 * pb::RUNNING as u32), 0);
         assert_eq!(mem.r16(LR + 4 * 90 + 2), 0);
+    }
+
+    /// The first version: its own command numbers, no volume at the output, and a voice whose
+    /// main left volume falls to nothing at the list's second millisecond.
+    #[test]
+    fn the_first_version_changes_a_voice_within_a_list() {
+        const CHANGES: u32 = 0x8010_5000;
+        let mem = Mem::new();
+        voice(mem);
+        // Its blocks have five words more before the volume envelope.
+        for i in (pb::VOLUME as u32..120).rev() {
+            mem.w16(PB + 2 * (i + 5), mem.r16(PB + 2 * i));
+        }
+        let head = [0, 1, 0, (CHANGES >> 16) as u16, CHANGES as u16];
+        for (i, &w) in head.iter().enumerate() {
+            mem.w16(PB + 2 * (pb::VOLUME + i) as u32, w);
+        }
+        mem.w16(CHANGES, pb::MIXER as u16);
+        mem.w16(CHANGES + 2, 0);
+        let hi = |a: u32| (a >> 16) as u16;
+        let n = list(
+            mem,
+            &[0, hi(INIT), INIT as u16, 4, hi(PB), PB as u16, 5, 0x0C, hi(SURROUND), SURROUND as u16, hi(LR), LR as u16, 0x0F],
+        );
+        let mut ax = Ax::new(0xfa45_0138);
+        let mut out = Vec::new();
+        ax.handle_mail(0xBABE_0000 | n, mem, &mut out);
+        ax.handle_mail(LIST, mem, &mut out);
+        assert_eq!(out, vec![(DSP_SYNC, true), (DSP_YIELD, true)]);
+        for i in 3..96u32 {
+            let want = (((i - 3) % 64) * 100) as i16;
+            let (right, left) = (mem.r16(LR + 4 * i) as i16, mem.r16(LR + 4 * i + 2) as i16);
+            assert_eq!((left, right), (if i < 32 { want } else { 0 }, want), "sample {i}");
+        }
+        // The changes are still in their place in the block, and the volume after them.
+        assert_eq!(mem.r16(PB + 2 * (pb::VOLUME as u32 + 1)), 1);
+        assert_eq!(mem.r16(PB + 2 * (pb::VOLUME as u32 + 5)), 0x8000);
     }
 }

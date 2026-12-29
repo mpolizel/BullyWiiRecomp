@@ -613,8 +613,13 @@ impl Menu {
         };
         menu.hold.in_background = menu.settings.play.in_background;
         // Development aid, `SB4_MENU=<page>`: open from the start on that page (`display`,
-        // `graphics`, `audio`, `controls`; anything else: the first).
+        // `graphics`, `audio`, `controls`; anything else: the first), and with `<page>:<row>`
+        // scrolled to that row.
         let page = std::env::var("SB4_MENU").ok();
+        let (page, row) = match page.as_deref().and_then(|page| page.split_once(':')) {
+            Some((page, row)) => (Some(page.to_string()), row.parse().ok()),
+            None => (page, None),
+        };
         if let Some(tab) = page.as_deref().and_then(Tab::from_name) {
             menu.menu.start_on(tab);
         }
@@ -623,6 +628,9 @@ impl Menu {
         }
         if as_headset || page.is_some() || options.hdr_calibration {
             menu.menu.toggle(&menu.settings.clone());
+        }
+        if let Some(row) = row {
+            menu.menu.go_to_row(row);
         }
         menu
     }
@@ -2415,10 +2423,14 @@ impl App {
         let overlay = Overlay::new(self.game_files.clone(), self.renderer.overlay_mode(), self.menu.refresh_rate);
         // From the game's next frame on, everything is sent anew.
         sb4_gx::frame::renderer_remade();
+        let copies = self.renderer.take_copies();
         self.renderer.let_go_of_window();
         let made = Renderer::new(self.platform.native_window(), self.platform.client_size(), self.validation, settings, overlay, None);
         let renderer = match made {
-            Ok(renderer) => renderer,
+            Ok(mut renderer) => {
+                renderer.give_copies(copies);
+                renderer
+            }
             Err(e) => {
                 eprintln!("[render] the renderer could not be made again ({e}): the change waits for the next start");
                 return;

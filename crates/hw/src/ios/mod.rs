@@ -69,6 +69,11 @@ pub trait Device: Send {
     fn take_finished(&mut self) -> Vec<(u32, i32)> {
         Vec::new()
     }
+    /// How much later than usual the reply to the request just answered comes, in guest
+    /// nanoseconds: a disc drive takes its time to read.
+    fn reply_after(&mut self) -> u64 {
+        0
+    }
     /// The descriptor is closed: finishes what was open (a file's writes are put in its place)
     /// and returns the result of closing it.
     fn close(&mut self) -> i32 {
@@ -164,7 +169,9 @@ impl Ios {
 
     /// Runs the request at `request` (a physical address). Returns the requests whose replies
     /// are now ready: usually this one, plus any earlier held requests it completed.
-    pub fn execute(&mut self, mem: Mem, request: u32) -> Vec<u32> {
+    /// Carries out the request at `request`; returns the requests now done (this one, if it
+    /// is, and any held ones that finished), each with how much later than usual its reply comes.
+    pub fn execute(&mut self, mem: Mem, request: u32) -> Vec<(u32, u64)> {
         let command = mem.r32(request);
         let fd = mem.r32(request + 8) as i32;
         let arg = |i: u32| mem.r32(request + 0xC + 4 * i);
@@ -208,15 +215,17 @@ impl Ios {
         };
 
         let mut ready = Vec::new();
+        let mut after = 0;
         if let Some((_, device)) = self.open.get_mut(&fd) {
             for (held, value) in device.take_finished() {
                 Ios::finish(mem, held, value);
-                ready.push(held);
+                ready.push((held, 0));
             }
+            after = device.reply_after();
         }
         if let Reply::Now(value) = reply {
             Ios::finish(mem, request, value);
-            ready.push(request);
+            ready.push((request, after));
         }
         ready
     }

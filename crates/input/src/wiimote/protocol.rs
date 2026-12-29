@@ -58,6 +58,77 @@ pub const SENSITIVITY_2: [u8; 2] = [0x63, 0x03];
 pub const FORMAT_BASIC: u8 = 1;
 /// What a Nunchuk says it is, in the last four of its six bytes.
 pub const NUNCHUK: [u8; 4] = [0xA4, 0x20, 0x00, 0x00];
+/// The MotionPlus, built in (Wii Remote Plus) or plugged in, waits at its own address until it
+/// is started: written 0x55 at [`MOTION_PLUS_START`], then its mode at [`MOTION_PLUS_MODE`] (4
+/// alone, 5 with a Nunchuk plugged into it), it takes the extension's place, and 0x55 at
+/// [`EXTENSION_START`] puts it back. (WiiBrew's "Wiimote/Extension Controllers/Wii Motion
+/// Plus"; Dolphin's `WiimoteEmu/MotionPlus.cpp`.)
+pub const MOTION_PLUS_KIND: u32 = 0xA600FA;
+pub const MOTION_PLUS_START: u32 = 0xA600F0;
+pub const MOTION_PLUS_MODE: u32 = 0xA600FE;
+pub const MOTION_PLUS_ALONE: u8 = 0x04;
+pub const MOTION_PLUS_WITH_NUNCHUK: u8 = 0x05;
+
+/// A MotionPlus waiting to be started, by the six bytes at [`MOTION_PLUS_KIND`].
+pub fn motion_plus_waits(kind: &[u8]) -> bool {
+    kind.len() >= 6 && kind[2..4] == [0xA6, 0x20] && kind[5] == 0x05
+}
+
+/// A started MotionPlus in the extension's place, by the six bytes at [`EXTENSION_KIND`]: whether
+/// it passes a Nunchuk's reports through.
+pub fn motion_plus_started(kind: &[u8]) -> Option<bool> {
+    (kind.len() >= 6 && kind[2..4] == [0xA4, 0x20] && kind[5] == 0x05 && matches!(kind[4], 0x04 | 0x05 | 0x07)).then_some(kind[4] == 0x05)
+}
+
+/// What a MotionPlus's six bytes say: how fast the remote turns, as fourteen bits an axis with
+/// 8192 for still (yaw, roll, pitch: about its length's upright, its length and its width),
+/// whether each is at its slow, finer scale, and whether something is plugged into it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gyro {
+    pub raw: [u16; 3],
+    pub slow: [bool; 3],
+    pub plugged: bool,
+}
+
+/// How many of a MotionPlus's counts are one radian a second, at its slow scale (440 degrees a
+/// second at most) and at its fast one (2000).
+pub const GYRO_SLOW: f32 = 8192.0 / (440.0 * std::f32::consts::PI / 180.0);
+pub const GYRO_FAST: f32 = 8192.0 / (2000.0 * std::f32::consts::PI / 180.0);
+
+impl Gyro {
+    /// The turn about each axis in radians a second, from the counts that read still.
+    pub fn rates(&self, zero: [f32; 3]) -> [f32; 3] {
+        std::array::from_fn(|axis| (self.raw[axis] as f32 - zero[axis]) / if self.slow[axis] { GYRO_SLOW } else { GYRO_FAST })
+    }
+}
+
+/// The MotionPlus's own report, or `None` for one of the Nunchuk's it passes through.
+pub fn motion_plus(bytes: &[u8; 6]) -> Option<Gyro> {
+    if bytes[5] & 0x02 == 0 {
+        return None;
+    }
+    let axis = |low: u8, high: u8| low as u16 | ((high as u16 & 0xFC) << 6);
+    Some(Gyro {
+        raw: [axis(bytes[0], bytes[3]), axis(bytes[1], bytes[4]), axis(bytes[2], bytes[5])],
+        slow: [bytes[3] & 0x02 != 0, bytes[4] & 0x02 != 0, bytes[3] & 0x01 != 0],
+        plugged: bytes[4] & 0x01 != 0,
+    })
+}
+
+/// A Nunchuk's report as a MotionPlus passes it through, or `None` for the MotionPlus's own: the
+/// same as one of its own with the lowest bit of each acceleration left out.
+pub fn passed_nunchuk(bytes: &[u8; 6], range: &StickRange) -> Option<Nunchuk> {
+    if bytes[5] & 0x02 != 0 {
+        return None;
+    }
+    let b5 = bytes[5];
+    let ax = ((bytes[2] as u16) << 2) | (((b5 >> 4) & 1) as u16) << 1;
+    let ay = ((bytes[3] as u16) << 2) | (((b5 >> 5) & 1) as u16) << 1;
+    let az = (((bytes[4] >> 1) as u16) << 3) | (((b5 >> 6) & 3) as u16) << 1;
+    // The layout of a Nunchuk's own report: the buttons in bits 0 and 1 of its last byte.
+    let low = ((b5 >> 2) & 1) | (((b5 >> 3) & 1) << 1) | ((ax & 3) << 2) as u8 | ((ay & 3) << 4) as u8 | ((az & 3) << 6) as u8;
+    Some(nunchuk(&[bytes[0], bytes[1], (ax >> 2) as u8, (ay >> 2) as u8, (az >> 2) as u8, low], range))
+}
 
 pub fn rumble(on: bool) -> [u8; 2] {
     [out::RUMBLE, on as u8]

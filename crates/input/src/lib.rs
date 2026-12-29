@@ -68,6 +68,8 @@ pub struct Remote {
     pub pointer: Option<[f32; 2]>,
     /// The shake binding is held.
     pub shake: bool,
+    /// The Nunchuk's own is: only games that tell the hands apart see it (`Swing::EachHand`).
+    pub nunchuk_shake: bool,
     /// How far a gamepad that feels which way is up is leant (rolled right, tipped forwards, in
     /// radians: [`motion::lean`]), while the settings let it tilt the remote.
     pub lean: Option<[f32; 2]>,
@@ -489,7 +491,9 @@ fn map_picking(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>, picking
     if picking && keyboard_value(desk, RIGHT_CLICK, mouse) > 0.5 {
         remote.buttons |= button::B;
     }
-    remote.shake = key(Action::Shake) > 0.5 || padv(Action::Shake) >= settings.trigger_threshold;
+    let held = |action| key(action) > 0.5 || padv(action) >= settings.trigger_threshold;
+    remote.shake = held(Action::Shake);
+    remote.nunchuk_shake = held(Action::NunchukShake);
 
     let keys = [key(Action::StickRight) - key(Action::StickLeft), key(Action::StickUp) - key(Action::StickDown)];
     let keys = clamp_unit(keys);
@@ -616,6 +620,7 @@ struct Host {
     tapped: u32,
     /// A shake of the remote asked for by [`tap_shake`], for the next sample only.
     tapped_shake: bool,
+    tapped_nunchuk_shake: bool,
     /// Buttons held by [`hold`] until it says otherwise.
     held: u32,
     focused: bool,
@@ -630,6 +635,10 @@ struct Host {
     scripted_pointer: Option<[f32; 2]>,
     /// Where a scripted run holds the Nunchuk stick, set by [`stick`].
     scripted_stick: [f32; 2],
+    /// Where a scripted run holds the right stick, for [`look_stick`].
+    scripted_look: Option<[f32; 2]>,
+    /// The right stick as last read, while the player plays on a gamepad ([`look_stick`]).
+    look: Option<[f32; 2]>,
     /// Pointer driven by the right stick (and the gamepad's turning and touchpad).
     stick_pointer: [f32; 2],
     /// The first player's gamepads' sensors and touchpad as last read (those of the first
@@ -688,6 +697,7 @@ impl Host {
             desk: Desk::default(),
             tapped: 0,
             tapped_shake: false,
+            tapped_nunchuk_shake: false,
             held: 0,
             focused: true,
             headset: false,
@@ -695,6 +705,8 @@ impl Host {
             scripted_only: false,
             scripted_pointer: None,
             scripted_stick: [0.0, 0.0],
+            scripted_look: None,
+            look: None,
             stick_pointer: [0.0, 0.0],
             motion: None,
             feel: Feel::default(),
@@ -858,7 +870,7 @@ impl Host {
         self.vr = hands.map(|(remote, _)| remote);
         let now = self.now();
         // Touched on purpose: a button or trigger, the stick pushed half way, a swing.
-        let touched = |r: Remote| r.buttons != 0 || r.shake || r.stick[0] * r.stick[0] + r.stick[1] * r.stick[1] > 0.25;
+        let touched = |r: Remote| r.buttons != 0 || r.shake || r.nunchuk_shake || r.stick[0] * r.stick[0] + r.stick[1] * r.stick[1] > 0.25;
         self.tracker.hands(now, hands.map(|(remote, kind)| (kind, touched(remote))));
     }
 
@@ -986,6 +998,7 @@ impl Host {
             // What is pressed works the menu, not the game; taps made for the menu stay there.
             self.tapped = 0;
             self.tapped_shake = false;
+            self.tapped_nunchuk_shake = false;
             self.desk.clear_taps();
             self.feel.forget();
             return Remote::default();
@@ -998,6 +1011,7 @@ impl Host {
                 pointer: self.scripted_pointer,
                 stick: self.scripted_stick,
                 shake: std::mem::take(&mut self.tapped_shake),
+                nunchuk_shake: std::mem::take(&mut self.tapped_nunchuk_shake),
                 ..Remote::default()
             };
             return vr.map_or(scripted, |vr| join(scripted, vr));
@@ -1010,7 +1024,9 @@ impl Host {
         let pad = self.read_pad(true);
         let felt = self.feel.read(self.motion.as_ref(), dt);
         let mut remote = map_picking(&self.settings, &self.desk, pad.as_ref(), menu_pick());
+        self.look = pad.as_ref().filter(|_| real.is_none() && matches!(self.tracker.device(), Device::Gamepad(_))).map(|p| self.look_by(p));
         remote.buttons |= std::mem::take(&mut self.tapped) | self.held;
+        remote.nunchuk_shake |= std::mem::take(&mut self.tapped_nunchuk_shake);
         remote.shake |= std::mem::take(&mut self.tapped_shake) || felt.shake && self.settings.motion_shake;
         // The mouse's taps are the second player's to use up, if that player's remote is
         // being read at all.
@@ -1092,6 +1108,15 @@ impl Host {
             self.stick_pointer = [0.0, 0.0];
         }
         Some(self.stick_pointer)
+    }
+
+    /// How far the right stick is pushed to look around: past its deadzone, at the pointer's speed
+    /// and the way up the settings want. An axis the player gave an action of its own stays still.
+    fn look_by(&self, pad: &Pad) -> [f32; 2] {
+        let free = |axis| ![sb4_settings::AxisDirection::Negative, sb4_settings::AxisDirection::Positive].iter().any(|&way| self.bound(GamepadBind::Axis(axis, way)));
+        let [x, y] = deadzone(pad.stick(false), self.settings.pointer_deadzone).map(|v| v * self.settings.pointer_sensitivity);
+        let y = if self.settings.invert_pointer { -y } else { y };
+        [if free(PadAxis::RightStickX) { x } else { 0.0 }, if free(PadAxis::RightStickY) { y } else { 0.0 }]
     }
 
     /// Where the [`POINTER_KEYS`] held push the first player's pointer, as a stick (x right, y
@@ -1421,6 +1446,7 @@ fn join(desk: Remote, vr: Remote) -> Remote {
         stick: further(desk.stick, vr.stick),
         pointer: vr.pointer.or(desk.pointer),
         shake: desk.shake || vr.shake,
+        nunchuk_shake: desk.nunchuk_shake || vr.nunchuk_shake,
         // The hand's, played in a headset: a gamepad left lying beside it leans the same way
         // all the while.
         lean: vr.lean.or(desk.lean),
@@ -1441,7 +1467,10 @@ fn with_host<R>(f: impl FnOnce(&mut Host) -> R) -> R {
 }
 
 /// Uses these bindings and options from now on.
-pub fn configure(settings: InputSettings) {
+pub fn configure(mut settings: InputSettings) {
+    if !sb4_settings::profile().co_star {
+        settings.co_star = CoStar::Off;
+    }
     with_host(|h| {
         h.settings = settings;
         h.update_rumble();
@@ -1526,6 +1555,11 @@ pub fn tap(buttons: u32) {
 /// Shakes the remote once (the spin) at the next sample, whatever the player does (for scripted test runs).
 pub fn tap_shake() {
     with_host(|h| h.tapped_shake = true);
+}
+
+/// Shakes the Nunchuk alone once, as [`tap_shake`] does the remote.
+pub fn tap_nunchuk_shake() {
+    with_host(|h| h.tapped_nunchuk_shake = true);
 }
 
 /// Holds exactly `buttons` ([`button`]) from now on, on top of taps, until the next call (`0` lets go).
@@ -1856,6 +1890,22 @@ pub fn real_battery(player: usize) -> Option<(u8, bool)> {
     }
 }
 
+/// The right stick (x right, y up, 1 a full push), for a game whose own camera can be turned by
+/// one. `None` while the player is not on a gamepad: the game's own ways of looking hold then.
+pub fn look_stick() -> Option<[f32; 2]> {
+    with_host(|h| h.scripted_look.or(h.look.filter(|_| !h.menu_open)))
+}
+
+/// Puts the gamepad's pointer back in the middle: the right stick turned the camera instead.
+pub fn center_pointer() {
+    with_host(|h| h.stick_pointer = [0.0, 0.0]);
+}
+
+/// Holds the right stick at `position` for [`look_stick`] (for scripted runs).
+pub fn hold_look(position: [f32; 2]) {
+    with_host(|h| h.scripted_look = Some(clamp_unit(position)));
+}
+
 /// The remote and Nunchuk as the player is holding them now.
 pub fn sample() -> Remote {
     with_host(Host::sample)
@@ -2021,6 +2071,23 @@ mod tests {
             d.mouse[mouse_index(b)] = true;
         }
         d
+    }
+
+    #[test]
+    fn the_right_stick_looks_around_unless_it_has_an_action() {
+        let mut h = Host::new();
+        let mut pad = Pad::default();
+        pad.set_axis(PadAxis::RightStickX, 1.0);
+        assert_eq!(h.look_by(&pad), [1.0, 0.0]);
+        pad.set_axis(PadAxis::RightStickX, 0.1);
+        assert_eq!(h.look_by(&pad), [0.0, 0.0], "at rest");
+        pad.set_axis(PadAxis::RightStickX, 0.0);
+        pad.set_axis(PadAxis::RightStickY, 1.0);
+        assert_eq!(h.look_by(&pad), [0.0, 1.0]);
+        h.settings.invert_pointer = true;
+        assert_eq!(h.look_by(&pad), [0.0, -1.0]);
+        h.settings.gamepad.assign(Action::DpadUp, GamepadBind::Axis(PadAxis::RightStickY, sb4_settings::AxisDirection::Positive));
+        assert_eq!(h.look_by(&pad)[1], 0.0);
     }
 
     #[test]
@@ -2422,6 +2489,7 @@ mod tests {
             stick: [0.0, 1.0],
             pointer: Some([0.25, 0.5]),
             shake: true,
+            nunchuk_shake: false,
             lean: Some([0.2, 0.0]),
         };
         // No headset: no second player.

@@ -8,7 +8,8 @@
 //! what the game was doing at the time.
 //!
 //! `SB4_RECORD=<folder>` with `SB4_RECORD_FRAMES=<n>,<n>,...` (numbers of shown frames, as frame
-//! dumps have them) writes `<folder>/<n>.dff`.
+//! dumps have them) writes `<folder>/<n>.dff`. With `SB4_RECORD` alone, the frame after each
+//! [`ask`] (the `record` command of `SB4_CTL`) is written: one seen while playing.
 
 use crate::hash::{FastMap, hash_block};
 use std::path::PathBuf;
@@ -178,6 +179,13 @@ impl Recording {
     }
 }
 
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The next frame is to be written (where `SB4_RECORD` names a folder).
+pub fn ask() {
+    ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Which frames to write, and the one being written.
 pub struct Recorder {
     folder: PathBuf,
@@ -189,7 +197,8 @@ pub struct Recorder {
 impl Recorder {
     pub fn from_environment() -> Option<Box<Recorder>> {
         let folder = PathBuf::from(std::env::var_os("SB4_RECORD")?);
-        let mut frames: Vec<u64> = std::env::var("SB4_RECORD_FRAMES").ok()?.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+        let frames = std::env::var("SB4_RECORD_FRAMES").unwrap_or_default();
+        let mut frames: Vec<u64> = frames.split(',').filter_map(|n| n.trim().parse().ok()).collect();
         frames.sort_unstable();
         Some(Box::new(Recorder { folder, frames, now: None }))
     }
@@ -197,7 +206,7 @@ impl Recorder {
     /// Frame `next` begins after a display copy. Returns whether it is to be written.
     pub fn wants(&mut self, next: u64) -> bool {
         self.frames.retain(|&n| n >= next);
-        self.frames.first() == Some(&next)
+        ASKED.swap(false, std::sync::atomic::Ordering::Relaxed) || self.frames.first() == Some(&next)
     }
 
     /// The frame being written is whole.

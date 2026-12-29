@@ -17,8 +17,11 @@ use sb4_formats::{brfnt, gxtex, tpl};
 use sb4_gx::texture::Replacements;
 use sb4_look::assets::open_archive;
 use sb4_look::gamefiles::GameDir;
-use sb4_look::prompts::{self, Art, Bitmap, Bounds, Wii};
-use sb4_settings::{Action, Bindings, GamepadBind, InputBind, InputSettings, Prompts};
+pub use sb4_look::prompts::Wii;
+use sb4_look::prompts::{self, Art, Bitmap, Bounds};
+pub use sb4_settings::Action;
+pub use sb4_settings::Prompts;
+use sb4_settings::{Bindings, GamepadBind, InputBind, InputSettings};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,15 +38,121 @@ enum Target {
     Button { wii: Wii, width: u32, covered: Bounds, gray: bool, shade: f32 },
     /// A card that shows what to do with the remote, on plain `paper`.
     Card { face: Face, width: u32, paper: [u8; 3], shade: f32 },
+    /// One of a game's own pictures of its controls ([`OwnPicture`]): its colours or its shape.
+    Own { picture: Arc<OwnPicture>, shape: bool },
+}
+
+/// A picture of the controls in a game that has them in files of its own, as two textures of
+/// the same size: the colours, and the shape as brightness. `faces` are what it shows, more
+/// than one where they are pressed together. Pictures of the same outline share their shape's
+/// texture (`shared`), which then stays as it is, and what is shown is made to fit inside it.
+#[derive(Debug, PartialEq)]
+pub struct OwnPicture {
+    pub colors: u64,
+    pub shape: u64,
+    /// The game's own shape, a byte a pixel, `width` across.
+    pub mask: Vec<u8>,
+    pub width: u32,
+    pub shared: bool,
+    /// How many times wider than tall a pixel of it is on the screen (2 for one half as wide
+    /// as tall that is shown square).
+    pub wide: f32,
+    /// What is shown goes on a disc of this colour, as wide as the picture and at its top, and
+    /// nothing else is left of it. (Every such picture has the same shape, so it can be shared.)
+    pub disc: Option<[u8; 3]>,
+    pub faces: Vec<Face>,
 }
 
 /// What a card shows of the controller in use, in place of a hand holding the remote.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Face {
+pub enum Face {
     /// What stands for one of the Wii's inputs (the remote itself for its spin).
     Wii(Wii),
     /// The stick pushed one way (which the stick's action names).
     Push(Action),
+}
+
+impl Face {
+    fn symbol(self, shown: Prompts, input: &InputSettings) -> Option<prompts::Symbol> {
+        match self {
+            Face::Wii(wii) => prompts::symbol(wii, shown, input),
+            Face::Push(action) => prompts::action_symbol(action, shown, input),
+        }
+    }
+}
+
+impl OwnPicture {
+    /// The picture in a TPL file (or in a larger one that holds it, from its start) whose first
+    /// image is the colours and whose second the shape, as RenderWare has them.
+    pub fn from_tpl(data: &[u8], faces: Vec<Face>) -> Option<OwnPicture> {
+        let images = sb4_formats::hd::with_pack(None, || tpl::decode(data, "own"));
+        let [colors, shape] = images.as_slice() else { return None };
+        if (colors.width, colors.height) != (shape.width, shape.height) {
+            return None;
+        }
+        Some(OwnPicture {
+            colors: tpl::key_of(data, 0)?,
+            shape: tpl::key_of(data, 1)?,
+            mask: shape.rgba.as_chunks::<4>().0.iter().map(|p| p[1]).collect(),
+            width: shape.width,
+            shared: false,
+            wide: 1.0,
+            disc: None,
+            faces,
+        })
+    }
+
+    /// `symbols` in this picture's place, `w` by `h`. In a shape that stays, a picture that
+    /// would stick out of it is made smaller, on a dark plate of that shape.
+    fn made(&self, art: &Art, symbols: &[prompts::Symbol], w: u32, h: u32) -> Bitmap {
+        let one = match symbols {
+            [one] => art.symbol(*one),
+            several => art.together(several),
+        };
+        if let Some(color) = self.disc {
+            let r = w as f32 * 0.5;
+            let mut out = Bitmap::new(w, h);
+            let far = |p: (f32, f32)| ((p.0 - r).powi(2) + (p.1 - r).powi(2)).sqrt();
+            out.fill([20, 21, 24], |p| far(p) - r + 0.5);
+            out.fill(color, |p| far(p) - r * 0.95);
+            let k = (w as f32 * 0.86 / one.width as f32).min(w as f32 * 0.7 / one.height as f32);
+            let small = one.resized(((one.width as f32 * k) as u32).max(1), ((one.height as f32 * k) as u32).max(1));
+            if !symbols.is_empty() {
+                out.lay(&small, (w - small.width.min(w)) as i32 / 2, (w - small.height.min(w)) as i32 / 2);
+            }
+            return out;
+        }
+        let fitted = |part: f32| {
+            let (room_w, room_h) = (w as f32 * self.wide * part, h as f32 * part);
+            let k = (room_w / one.width as f32).min(room_h / one.height as f32);
+            let small = one.resized(((one.width as f32 * k / self.wide) as u32).max(1), ((one.height as f32 * k) as u32).max(1));
+            let mut out = Bitmap::new(w, h);
+            out.lay(&small, (w - small.width.min(w)) as i32 / 2, (h - small.height.min(h)) as i32 / 2);
+            out
+        };
+        if !self.shared {
+            return fitted(1.0);
+        }
+        let mask_h = (self.mask.len() as u32 / self.width.max(1)).max(1);
+        let inside = |x: u32, y: u32| self.mask.get(((y * mask_h / h) * self.width + x * self.width / w) as usize).is_some_and(|&m| m >= 128);
+        // How much of the picture the shape would cut off, a pixel in fifty for its soft edge.
+        let sticks_out = |p: &Bitmap| {
+            let solid = || (0..w * h).filter(|&i| p.rgba[(i * 4 + 3) as usize] >= 128);
+            solid().filter(|&i| !inside(i % w, i / w)).count() * 50 > solid().count()
+        };
+        let mut picture = fitted(1.0);
+        if sticks_out(&picture) {
+            for part in [0.92, 0.84, 0.76, 0.68, 0.6] {
+                picture = fitted(part);
+                if !sticks_out(&picture) {
+                    break;
+                }
+            }
+        }
+        let mut out = Bitmap { width: w, height: h, rgba: [30, 32, 38, 255].repeat((w * h) as usize) };
+        out.lay(&picture, 0, 0);
+        out
+    }
 }
 
 /// The layout pictures of single buttons: archive, picture, button, and how dark.
@@ -141,6 +250,15 @@ impl PromptTextures {
     /// in `pack`, when it is shown) on a thread of its own. Until that is done, and if it
     /// cannot be done, the game's textures are left as they are.
     pub fn start(files: PathBuf, pack: Option<PathBuf>) -> Arc<PromptTextures> {
+        Self::start_with(move || GameDir::locate(&files).and_then(|game| Loaded::read(&game, pack.as_deref())))
+    }
+
+    /// The same for a game with pictures of its own, which `read` finds in its files.
+    pub fn start_own(read: impl FnOnce() -> Vec<OwnPicture> + Send + 'static) -> Arc<PromptTextures> {
+        Self::start_with(move || Some(Loaded::own(read())).filter(|l| !l.targets.is_empty()))
+    }
+
+    fn start_with(read: impl FnOnce() -> Option<Loaded> + Send + 'static) -> Arc<PromptTextures> {
         let input = InputSettings::default();
         let this = Arc::new(PromptTextures {
             loaded: OnceLock::new(),
@@ -149,7 +267,7 @@ impl PromptTextures {
         });
         let on_thread = Arc::clone(&this);
         let spawned = std::thread::Builder::new().name("prompts".into()).spawn(move || {
-            let loaded = GameDir::locate(&files).and_then(|game| Loaded::read(&game, pack.as_deref()));
+            let loaded = read();
             match &loaded {
                 Some(l) => eprintln!(
                     "[prompts] {} of the game's textures show buttons; art at {}x",
@@ -239,6 +357,25 @@ impl Replacements for PromptTextures {
 }
 
 impl Loaded {
+    fn own(mut pictures: Vec<OwnPicture>) -> Loaded {
+        let mut targets = HashMap::new();
+        let mut users: HashMap<u64, u32> = HashMap::new();
+        for picture in &pictures {
+            *users.entry(picture.shape).or_default() += 1;
+        }
+        for picture in &mut pictures {
+            picture.shared |= users[&picture.shape] > 1 && picture.disc.is_none();
+        }
+        for picture in pictures {
+            let picture = Arc::new(picture);
+            targets.insert(picture.colors, Target::Own { picture: picture.clone(), shape: false });
+            if !picture.shared {
+                targets.insert(picture.shape, Target::Own { picture, shape: true });
+            }
+        }
+        Loaded { targets, small: Art::engine(), big: None }
+    }
+
     fn read(game: &GameDir, pack: Option<&std::path::Path>) -> Option<Loaded> {
         let mut targets = HashMap::new();
         let mut fonts: Option<(brfnt::BitmapFont, brfnt::BitmapFont)> = None;
@@ -359,12 +496,18 @@ impl Loaded {
                 }
                 put(pixels, &picture, 0, 0);
             }
+            Target::Own { picture, shape } => {
+                let Some(symbols) = picture.faces.iter().map(|f| f.symbol(shown, input)).collect::<Option<Vec<_>>>() else { return };
+                let made = picture.made(&self.small, &symbols, w, h);
+                for (to, p) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(made.rgba.as_chunks::<4>().0) {
+                    // Outside, the colours are the rim's, so that a smoothed edge stays dark.
+                    let a = p[3] as u32;
+                    let over = |c: u8| (c as u32 * a / 255) as u8;
+                    *to = if *shape { [p[3], p[3], p[3], 255] } else { [over(p[0]), over(p[1]), over(p[2]), 255] };
+                }
+            }
             Target::Card { face, paper, shade, .. } => {
-                let symbol = match *face {
-                    Face::Wii(wii) => prompts::symbol(wii, shown, input),
-                    Face::Push(action) => prompts::action_symbol(action, shown, input),
-                };
-                let Some(symbol) = symbol else { return };
+                let Some(symbol) = face.symbol(shown, input) else { return };
                 let mut card = Bitmap { width: w, height: h, rgba: [paper[0], paper[1], paper[2], 255].repeat((w * h) as usize) };
                 let art = self.big.as_ref().unwrap_or(&self.small);
                 // The button in the middle, half the card across.
@@ -449,6 +592,54 @@ mod tests {
 
     fn cell(picture: &Bitmap, glyph: &brfnt::Glyph, scale: u32) -> Bitmap {
         Bitmap::cut(&picture.rgba, picture.width, glyph.x * scale, glyph.y * scale, 36 * scale, 35 * scale).unwrap()
+    }
+
+    /// Pictures on a disc all have the one shape, whatever is shown, which is painted too.
+    #[test]
+    fn a_games_own_pictures_on_a_disc_share_it() {
+        let own = |colors, faces| OwnPicture { colors, shape: 5, mask: vec![255; 64 * 128], width: 64, shared: false, wide: 1.0, disc: Some([176, 222, 242]), faces };
+        let paint = |keys: &[(u64, Vec<Face>)], key| {
+            let textures = PromptTextures::of(Loaded::own(keys.iter().map(|(k, f)| own(*k, f.clone())).collect()));
+            textures.show(Prompts::Gamepad(PadKind::Xbox), None, &InputSettings::default());
+            let mut pixels = vec![9u8; 64 * 128 * 4];
+            textures.repaint(key, 64, 128, 1, &mut pixels);
+            pixels
+        };
+        let z = (1, vec![Face::Push(Action::Z)]);
+        let both = (2, vec![Face::Wii(Wii::A), Face::Wii(Wii::B)]);
+        let empty = (3, vec![]);
+        let shapes = [paint(&[z.clone(), both.clone()], 5), paint(&[both.clone(), empty.clone()], 5), paint(std::slice::from_ref(&empty), 5)];
+        assert!(shapes.iter().all(|s| *s == shapes[0]));
+        let lit = |x: usize, y: usize| shapes[0][(y * 64 + x) * 4 + 1];
+        assert!(lit(32, 32) == 255 && lit(0, 0) == 0 && lit(32, 100) == 0);
+        assert_ne!(paint(std::slice::from_ref(&z), 1), paint(std::slice::from_ref(&empty), 3), "the button is on it");
+    }
+
+    /// A game's own pictures: one whose shape is its own is painted with the shape of what is
+    /// shown; two that share a shape keep it, with what is shown inside it.
+    #[test]
+    fn a_games_own_pictures_are_painted_in_colours_and_shape() {
+        let disc: Vec<u8> = (0..64 * 64).map(|i| (i % 64 - 32i32, i / 64 - 32i32)).map(|(x, y)| if x * x + y * y < 31 * 31 { 255 } else { 0 }).collect();
+        let own = |colors, shape, action| OwnPicture { colors, shape, mask: disc.clone(), width: 64, shared: false, wide: 1.0, disc: None, faces: vec![Face::Push(action)] };
+        let textures = PromptTextures::of(Loaded::own(vec![own(1, 2, Action::Z), own(3, 5, Action::A), own(4, 5, Action::Plus)]));
+        let input = InputSettings::default();
+        assert!([1, 2, 3, 4].iter().all(|&k| textures.replaces(k)) && !textures.replaces(5), "the shared shape stays");
+        let paint = |key| {
+            let mut pixels = vec![9u8; 64 * 64 * 4];
+            textures.repaint(key, 64, 64, 1, &mut pixels);
+            pixels
+        };
+        assert!(paint(1).iter().all(|&b| b == 9), "the Wii's own with a Wii Remote");
+        textures.show(Prompts::Gamepad(PadKind::Xbox), None, &input);
+        let shape = paint(2);
+        let lit = |x: usize, y: usize| shape[(y * 64 + x) * 4 + 1];
+        assert!(lit(32, 32) == 255 && lit(0, 0) == 0);
+        for key in [3, 4] {
+            let colors = paint(key);
+            let at = |x: usize, y: usize| colors[(y * 64 + x) * 4];
+            assert!(at(1, 1) < 60, "a dark plate round it");
+            assert!((0..64).any(|x| at(x, 32) > 180), "the button in the middle");
+        }
     }
 
     #[test]

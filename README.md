@@ -5,13 +5,13 @@
 **Bully: Scholarship Edition** (Wii) recompiled to run natively on PC: Windows, and Linux (untested so far).
 
 Nothing of the game comes with it. It is built on your PC from your own copy of the game
-(RB7E54), with the [Wii recomp engine](https://github.com/mpolizel/WiiRecompEngine) in this
-repository: the game's program is turned into Rust and compiled, and plays on your graphics card
+(RB7E54), with the Wii recomp engine in this
+repository (see ENGINE.md): the game's program is turned into Rust and compiled, and plays on your graphics card
 with Vulkan, at any resolution and aspect ratio, with the fps unlocked.
 
 ## State
 
-Goes through its warning screens and the opening into the game, where Jimmy walks with the Wii Remote and Nunchuk; the rest is still being tested. It is a work in progress: expect bugs.
+Plays through the opening, the tutorial and the first fight, with a gamepad's buttons laid out for it and shown in the game's English instructions; the rest is still being tested. It is a work in progress: expect bugs.
 
 ## Playing
 

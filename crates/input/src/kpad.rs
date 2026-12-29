@@ -7,6 +7,8 @@
 //! value conventions are this game's SDK version (KPAD build of December 2009).
 
 use crate::wiimote::Moment;
+use sb4_settings::Swing;
+
 use crate::wiimote::protocol::{MOST_NUNCHUK_PULLS, MOST_PULLS, at_most};
 use crate::{Remote, button};
 
@@ -59,6 +61,22 @@ const NUNCHUK_SHAKE: [f32; 3] = [2.1, 0.0, 0.0];
 const SHAKE_SAMPLES: u32 = 20;
 /// Samples from one shake's start to the next (the swing window plus the spin's cooldown).
 const SHAKE_PERIOD: u32 = 70;
+/// How far forward and back a hand is thrown, in g, where each hand shakes by itself
+/// ([`Swing::EachHand`]): the other way at every sample, so that its acceleration changes by
+/// twice this from one to the next. (No further than KPAD lets a Nunchuk's go.)
+const THRUST: f32 = 2.1;
+/// Samples such a throw lasts, and from one's start to the next when each is asked for by a
+/// press of its own: long enough for the game to see the hand still in between (it averages 15
+/// samples), short enough for blows as fast as a player can press. [`SHAKE_PERIOD`] apart they
+/// come while the button is held.
+const THRUST_SAMPLES: u32 = 12;
+const THRUST_PERIOD: u32 = 28;
+/// After its throw the Nunchuk is held for a moment where it was pushed to ([`pushed`]): games
+/// that ask which way it went look once a frame, 7 samples at 30 frames a second.
+const HOLD_SAMPLES: u32 = 8;
+/// Both hands' buttons this many samples apart or less are pressed together ([`Hands`]): one
+/// reading of a game's that reads 30 times a second.
+const HANDS_APART: u32 = 7;
 /// Distance to the sensor bar reported with the pointer, in metres.
 const POINTER_DISTANCE: f32 = 1.5;
 /// Samples over which the step fades out between the made-up remote's acceleration and a real
@@ -298,10 +316,12 @@ pub struct Synth {
     pointing: bool,
     acc: [f32; 3],
     nunchuk_acc: [f32; 3],
-    /// Samples left in the current shake pose.
-    shake_left: u32,
-    /// Samples since the last shake started.
-    since_shake: u32,
+    swing: Swing,
+    /// The remote's shake, and with [`Swing::Together`] the Nunchuk's too.
+    shake: Shaker,
+    /// The Nunchuk's own, with [`Swing::EachHand`].
+    nunchuk_shake: Shaker,
+    hands: Hands,
     /// A Nunchuk is plugged in (the first player's remote); the second player's has none.
     nunchuk: bool,
     /// The last record was a real remote's, and what that remote felt at the end of the last
@@ -334,8 +354,10 @@ impl Synth {
             pointing: false,
             acc: REST,
             nunchuk_acc: REST,
-            shake_left: 0,
-            since_shake: SHAKE_PERIOD,
+            swing: Swing::Together,
+            shake: Shaker::STILL,
+            nunchuk_shake: Shaker::STILL,
+            hands: Hands::STILL,
             nunchuk: true,
             was_real: false,
             tilts: false,
@@ -350,6 +372,11 @@ impl Synth {
     /// A remote with no Nunchuk: its records say so, and carry no stick.
     pub fn core() -> Self {
         Self { nunchuk: false, ..Self::new() }
+    }
+
+    /// How a shake asked for by a key or a button moves the hands.
+    pub fn swinging(self, swing: Swing) -> Self {
+        Self { swing, ..self }
     }
 
     /// Whether a gamepad's lean ([`Remote::lean`]) tilts the remote in its records.
@@ -408,17 +435,17 @@ impl Synth {
         let lean = wheel.map(|turn| lean.map_or(turn, |[roll, _]| turn + roll)).map(|turn| [turn, 0.0]).or(lean.filter(|_| !self.sideways));
         for i in 0..n {
             // Motion: start a shake when asked and allowed.
-            self.since_shake = self.since_shake.saturating_add(1);
-            if remote.shake && self.shake_left == 0 && self.since_shake >= SHAKE_PERIOD {
-                self.shake_left = SHAKE_SAMPLES;
-                self.since_shake = 0;
-            }
-            let shaking = if self.shake_left > 0 { SHAKE_SAMPLES - self.shake_left + 1 } else { 0 };
-            let (acc, nunchuk_acc) = if self.shake_left > 0 {
-                self.shake_left -= 1;
-                (SHAKE, NUNCHUK_SHAKE)
-            } else {
-                (REST, REST)
+            let (shaking, nunchuk_shaking, together) = match self.swing {
+                Swing::Together => (self.shake.step(remote.shake), 0, None),
+                Swing::EachHand => {
+                    let ([right, left], together) = self.hands.sample([remote.shake, remote.nunchuk_shake]);
+                    (self.shake.throw(right), self.nunchuk_shake.push(left), together)
+                }
+            };
+            let (acc, nunchuk_acc) = match self.swing {
+                Swing::Together if shaking > 0 => (SHAKE, NUNCHUK_SHAKE),
+                Swing::Together => (REST, REST),
+                Swing::EachHand => (together.unwrap_or(thrust(shaking)), together.unwrap_or(pushed(nunchuk_shaking, self.hands.were_both, remote.stick))),
             };
             // A real remote's own acceleration, with a shake asked for by a key or a gamepad
             // button added to it.
@@ -504,6 +531,139 @@ impl Synth {
     }
 }
 
+/// The timing of one hand's shakes.
+#[derive(Clone, Debug)]
+struct Shaker {
+    /// Samples left in the current shake.
+    left: u32,
+    /// Samples since the last one started.
+    since: u32,
+    /// [`Shaker::throw`]: the button was down at the last sample, and a press of it has not had
+    /// its throw yet.
+    held: bool,
+    owed: bool,
+}
+
+impl Shaker {
+    const STILL: Shaker = Shaker { left: 0, since: SHAKE_PERIOD, held: false, owed: false };
+
+    /// One sample on: starts a shake when `asked` and allowed. Which sample of a shake this is,
+    /// from 1 (0: none).
+    fn step(&mut self, asked: bool) -> u32 {
+        self.since = self.since.saturating_add(1);
+        if asked && self.left == 0 && self.since >= SHAKE_PERIOD {
+            (self.left, self.since) = (SHAKE_SAMPLES, 0);
+        }
+        self.sample_of(SHAKE_SAMPLES)
+    }
+
+    /// As [`Shaker::step`], for a hand that throws ([`thrust`]): every press gets a throw, one
+    /// that comes too soon after the last as soon as it may.
+    fn throw(&mut self, asked: bool) -> u32 {
+        self.throw_for(asked, THRUST_SAMPLES)
+    }
+
+    /// As [`Shaker::throw`], for the Nunchuk, which goes on to where it is pushed ([`pushed`]).
+    fn push(&mut self, asked: bool) -> u32 {
+        self.throw_for(asked, THRUST_SAMPLES + HOLD_SAMPLES)
+    }
+
+    fn throw_for(&mut self, asked: bool, samples: u32) -> u32 {
+        self.since = self.since.saturating_add(1);
+        self.owed |= asked && !self.held;
+        self.held = asked;
+        if self.left == 0 && (self.owed && self.since >= THRUST_PERIOD || asked && self.since >= SHAKE_PERIOD) {
+            (self.left, self.since, self.owed) = (samples, 0, false);
+        }
+        self.sample_of(samples)
+    }
+
+    /// Counts one of the `whole` samples of the shake under way: which one it is.
+    fn sample_of(&mut self, whole: u32) -> u32 {
+        if self.left == 0 {
+            return 0;
+        }
+        self.left -= 1;
+        whole - self.left
+    }
+}
+
+/// Both hands' buttons, told apart from one hand's: pressed within [`HANDS_APART`] of each other
+/// they are one move of both hands, down and then up, before each is thrown. (Thrown straight
+/// away they would be two punches: Bully takes whom it holds down, and lifts him again, by both
+/// remotes at once, and a punch comes first.)
+#[derive(Clone, Copy, Debug)]
+struct Hands {
+    held: [bool; 2],
+    /// Samples a hand's press still waits for the other's, plus one (0: none waits).
+    waits: [u32; 2],
+    /// Samples left of the move of both hands.
+    both: u32,
+    /// The throws under way come after such a move.
+    were_both: bool,
+}
+
+impl Hands {
+    const STILL: Hands = Hands { held: [false; 2], waits: [0; 2], both: 0, were_both: false };
+
+    /// One sample on, with the buttons as they are: which hands are to be thrown, and where both
+    /// are held if they move together.
+    fn sample(&mut self, asked: [bool; 2]) -> ([bool; 2], Option<[f32; 3]>) {
+        for ((wait, asked), held) in self.waits.iter_mut().zip(asked).zip(self.held) {
+            if asked && !held && self.both == 0 {
+                *wait = HANDS_APART + 1;
+            }
+        }
+        self.held = asked;
+        if self.waits.iter().all(|&w| w > 0) {
+            (self.waits, self.both, self.were_both) = ([0; 2], 2 * HOLD_SAMPLES, true);
+        }
+        if self.both > 0 {
+            self.both -= 1;
+            let way = if self.both >= HOLD_SAMPLES { DOWN } else { UP };
+            // (Its last sample is each hand's press.)
+            return ([self.both == 0; 2], Some(way));
+        }
+        let mut thrown = [false; 2];
+        for ((thrown, wait), asked) in thrown.iter_mut().zip(&mut self.waits).zip(asked) {
+            let waited = *wait;
+            *wait = waited.saturating_sub(1);
+            if waited == 1 {
+                self.were_both = false;
+            }
+            *thrown = waited == 1 || waited == 0 && asked;
+        }
+        (thrown, None)
+    }
+}
+
+/// A hand at rest, or at sample `n` of being thrown forward and back ([`THRUST`]).
+fn thrust(n: u32) -> [f32; 3] {
+    match n {
+        0 => REST,
+        n if n % 2 == 1 => [REST[0], REST[1], THRUST],
+        _ => [REST[0], REST[1], -THRUST],
+    }
+}
+
+const UP: [f32; 3] = [0.0, THRUST, 0.0];
+const DOWN: [f32; 3] = [0.0, -THRUST, 0.0];
+
+/// The Nunchuk at sample `n` of a push: thrown as [`thrust`] has it, then held where it went: up,
+/// or where the stick points if it points down or to a side. Bully throws whom it holds by where
+/// the Nunchuk was pushed (80021f6c): any way but straight ahead. (`after_both`: the hands moved
+/// together just before, and it goes nowhere more.)
+fn pushed(n: u32, after_both: bool, stick: [f32; 2]) -> [f32; 3] {
+    let Some(held) = n.checked_sub(THRUST_SAMPLES + 1) else { return thrust(n) };
+    let [x, y] = stick;
+    match held {
+        _ if after_both || held >= HOLD_SAMPLES => REST,
+        _ if x.abs() > 0.6 && x.abs() > y.abs() => [THRUST.copysign(x), 0.0, 0.0],
+        _ if y < -0.6 => DOWN,
+        _ => UP,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -520,7 +680,7 @@ mod tests {
 
     #[test]
     fn a_remote_alone_says_so_and_carries_no_stick() {
-        let remote = Remote { buttons: button::A, stick: [0.5, 0.5], pointer: Some([0.1, 0.2]), shake: false, lean: None, real: None };
+        let remote = Remote { buttons: button::A, stick: [0.5, 0.5], pointer: Some([0.1, 0.2]), shake: false, nunchuk_shake: false, lean: None, real: None };
         let mut repeat = game_repeat();
         let alone = Synth::core().read(&remote, FRAME, 16, &mut repeat);
         let r = alone[0];
@@ -862,6 +1022,77 @@ mod tests {
         // The fade takes nothing off it worth the name.
         let most = history[before..].iter().map(|acc| acc[0]).fold(0.0f32, f32::max);
         assert!(most > 2.3, "{most}");
+    }
+
+    /// Bully's measure of a hand's shaking (801f7f10): the change of its acceleration from
+    /// sample to sample, averaged over 15 with the newest counted five times over; the hand
+    /// punches when it passes 1.8.
+    #[test]
+    fn each_hand_punches_by_itself_in_bully() {
+        let punches_at = |shake: bool, nunchuk_shake: bool, pressed: &dyn Fn(usize) -> bool| {
+            let mut s = Synth::new().swinging(Swing::EachHand);
+            let mut repeat = game_repeat();
+            let mut samples = Vec::new();
+            for frame in 0..60 {
+                let now = pressed(frame);
+                let remote = Remote { shake: shake && now, nunchuk_shake: nunchuk_shake && now, ..Remote::default() };
+                samples.extend(s.read(&remote, FRAME, 16, &mut repeat).into_iter().rev());
+            }
+            [|r: &Status| r.acc_speed, |r: &Status| r.nunchuk_acc_speed].map(|speed| {
+                let speeds: Vec<f32> = samples.iter().map(speed).collect();
+                let down: Vec<bool> = speeds.windows(15).map(|w| (w.iter().sum::<f32>() + 4.0 * w[14]) / 15.0 > 1.8).collect();
+                down.windows(2).filter(|w| !w[0] && w[1]).count()
+            })
+        };
+        let punches = |shake, nunchuk_shake| punches_at(shake, nunchuk_shake, &|f| f == 10);
+        assert_eq!(punches(true, false), [1, 0]);
+        assert_eq!(punches(false, true), [0, 1]);
+        assert_eq!(punches(true, true), [1, 1]);
+        // As a player presses: down for some frames, and again and again; each press is a blow.
+        assert_eq!(punches_at(false, true, &|f| (10..50).contains(&f) && f % 10 < 4), [0, 4], "the left hand's too");
+        assert_eq!(punches_at(true, false, &|f| (10..16).contains(&f)), [1, 0]);
+        assert_eq!(punches_at(true, false, &|f| (10..50).contains(&f) && f % 10 < 4), [4, 0], "six a second");
+        assert_eq!(punches_at(true, false, &|f| [10, 13].contains(&f)), [2, 0], "a press too soon has its blow a little later");
+    }
+
+    /// Bully's look at where the Nunchuk was pushed (80021f6c), once in each of its frames of a
+    /// thirtieth of a second: it asks for more than 1.8 g to a side, 2 g down or 1.5 g up.
+    #[test]
+    fn the_nunchuk_is_seen_pushed_where_it_was_meant_to_go() {
+        let looks = |shake: Option<usize>, nunchuk_shake: Option<usize>, stick: [f32; 2]| {
+            let mut s = Synth::new().swinging(Swing::EachHand);
+            let mut repeat = game_repeat();
+            let mut seen = Vec::new();
+            for frame in 0..40 {
+                let at = |press: Option<usize>| press.is_some_and(|p| (p..p + 3).contains(&frame));
+                let remote = Remote { shake: at(shake), nunchuk_shake: at(nunchuk_shake), stick, ..Remote::default() };
+                let newest = s.read(&remote, FRAME * 2.0, 16, &mut repeat)[0];
+                if (newest.acc[1].abs() > 1.6) != (shake.is_some() && nunchuk_shake.is_some() && newest.nunchuk_acc[1].abs() > 1.6) {
+                    seen.push("apart");
+                }
+                let newest = newest.nunchuk_acc;
+                let way = match newest {
+                    [x, ..] if x > 1.8 => "right",
+                    [x, ..] if x < -1.8 => "left",
+                    [_, y, _] if y < -2.0 => "down",
+                    [_, y, _] if y > 1.5 => "up",
+                    _ => continue,
+                };
+                if seen.last() != Some(&way) {
+                    seen.push(way);
+                }
+            }
+            seen
+        };
+        for press in 5..9 {
+            assert_eq!(looks(None, Some(press), [0.0, 0.0]), ["up"]);
+            assert_eq!(looks(None, Some(press), [-1.0, 0.2]), ["left"]);
+            assert_eq!(looks(None, Some(press), [0.9, 0.2]), ["right"]);
+            assert_eq!(looks(None, Some(press), [0.0, -1.0]), ["down"]);
+            assert_eq!(looks(Some(press), Some(press), [0.0, 0.0]), ["down", "up"], "both hands");
+            assert_eq!(looks(Some(press + 1), Some(press), [0.0, 0.0]), ["down", "up"], "nearly at once");
+            assert_eq!(looks(Some(press), None, [0.0, 0.0]), [""; 0]);
+        }
     }
 
     #[test]

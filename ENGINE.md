@@ -255,6 +255,23 @@ layouts are looked for where Galaxy 2 keeps them (per language) and where Galaxy
 arm lit (the whole D-pad stands in) and uses the glyphs Galaxy 2 leaves for the second player's
 pictures for its own, so those are left alone there.
 
+**The disc drive takes its time** (`crates/hw/src/ios/di.rs`, `DISC_SPEED`): a read's reply comes as
+long after it as the console's drive would take, 6 MB a second of guest time. Bully's loader asked
+for the principal's office scene's animations again and again when answered at once, and never
+showed the scene; its sounds that were never heard came with it. `SB4_DISC_SPEED=<MB/s>` sets
+another speed, 0 answers at once. `SB4_DISC_LOG=1` says every file read, and the game's threads
+when the same place is read twice in a row.
+
+**Z freeze** (GEN_MODE bit 19, `XF_FROZEN` in `crates/gx/src/stream.rs`): a draw with it takes its
+depth from the plane of the last triangle drawn without it. Bully draws a mirror's reflection over
+all of the picture, then a quad over all of it with its depth frozen to that of a speck far off, and
+the room after it: without the freeze the quad was a wall a metre ahead, and the reflection filled
+the screen. Only triangles of the frame's own vertices set the plane (not kept geometry).
+
+**One frame recorded while playing**: with `SB4_RECORD=<folder>`, the `record` command of `SB4_CTL`
+writes the next frame, which `--replay` draws again (`SB4_SKIP_DRAWS` leaves draws out of it, and
+says which it left out).
+
 ## The test battery
 
 `tools/battery.py` runs every game above, muted and in the background, three at a time, and
@@ -297,6 +314,12 @@ addresses of its controller library (`PadLibrary`) and four hooks:
   the start (macOS: once switched on). On Windows it is paired from the menu (Controls, *Pair a Wii
   Remote*, then its red SYNC button). A remote paired before is forgotten only when the player asks
   to pair it again.
+- **The pointer of a real remote is its MotionPlus** (inside a Wii Remote Plus, or the add-on),
+  never a sensor bar: a computer has none. It is started in the mode that passes a Nunchuk's
+  reports through when one is plugged into it, and started again when one is plugged in or pulled
+  out. It learns where it rests while it lies still, then points by how it turns
+  (`crates/input/src/wiimote/gyro.rs`). The menu says whether it has one; the sensor bar's
+  setting is kept in the file but no longer shown. Not tried yet with a real remote.
 - **Gamepads with motion sensors** (PlayStation, Switch), on by default: turning points, a shake is
   the remote's shake, and leaning tilts the remote in what the game reads. A game that steers by
   tilting in its own way can take the last one over (`Port::pads_tilt`), as Galaxy 2 does. On
@@ -306,6 +329,55 @@ addresses of its controller library (`PadLibrary`) and four hooks:
 Tried on 21 December 2026: the bare template with these hooks goes through Galaxy 2's title and
 file select with scripted presses, and the menu's pairing search starts. Not tried by hand: a real Wii
 Remote on this engine, a gamepad's sensors, the remote's speaker in the template.
+
+### Each game's profile
+
+`crates/settings/src/profile.rs` says what the menus know of a game, found by the start of its disc
+code: what each action does there, where a gamepad and the keyboard have it from the start, which
+rows apply (second player, tilting, the hero's drop shadow), and how a shake is made. A game with none gets
+`PLAIN`: the remote's button names, nothing of Galaxy's. So far: the Galaxies and Bully.
+
+- `Swing::Together` holds one pose with both hands (Galaxy's spin). `Swing::EachHand` throws the
+  remote (`shake`) or the Nunchuk (`nunchuk_shake`) forward and back by itself: Bully averages the
+  change of acceleration over 15 samples and wants more than 1.8 g (801f7f10), which a held pose
+  never gives. Its punches are pad buttons 12 (remote, right) and 13 (Nunchuk, left).
+- To write one: the game's own controls page is the best source (`SB4_CTL` with `press` and `shot`).
+  `SPIN` and `NSPIN` shake the remote and the Nunchuk there. `SB4_MENU=controls:24` opens our menu on
+  a row, to look at it in the background.
+- Both hands' buttons within 7 samples of each other are one move of both (`kpad.rs`, `Hands`), held
+  down and then up before each hand is thrown; a hand alone waits that long for the other. Bully
+  throws whom it holds by where the Nunchuk was pushed (80021f6c: more than 1.8 g to a side, 2 g
+  down or 1.5 g up, straight ahead does nothing), so its push ends up, or where the stick points.
+  The take-down of both hands (kind 6) has not been seen in the game: it is learnt in a later class.
+- Bully looks for gestures with an object for each hand (its pad + 0x1D8 the Nunchuk's, + 0x4884 the
+  remote's; the kind asked for at +0x30). `hle_gesture_sample` has that hand's button do whichever
+  is asked for, so classes and humiliations are played with two buttons.
+- A game with button pictures of its own gives them to `PromptTextures::start_own` (`OwnPicture`);
+  they are drawn with the engine's own art (`Art::engine`). Bully's are in TXD/HUDElems.txd, two
+  CMPR pictures each, colour and shape (`games/bully/src/words.rs`). `ios::di::edit_reads` changes
+  what is read of a file: its English lines about the remote and the Nunchuk name the buttons.
+- Bully's camera takes a gamepad's right stick (`games/bully/src/main.rs`, `sb4_input::look_stick`):
+  its three questions about the camera are hooked and answered with the stick in the pointer's
+  place, on foot up and down too. `SB4_CTL`'s `look X Y` holds that stick.
+- An area's music in Bully could miss the end of its own disc read, and the next change of area
+  then never ended (the black screen before the principal's scene): `hle_voice_turn` tells it.
+- Each press is a blow of its own (`Shaker::throw`), however fast; Galaxy's spin keeps its period.
+- *Texture filtering: Linear* leaves alone what an indirect lookup places texel by texel
+  (`data_units`): Bully's movies had lines all over them with it.
+- What a game copies out of the picture into a texture lasts until memory is written over it, and
+  goes from the old renderer to the new one when a setting (HDR, MSAA) makes it again
+  (`take_copies`, `give_copies`): Bully paints Jimmy's jacket and hands once, and they went black.
+- The SDK's first audio program (fa450138, 7699af32; Raving Rabbids) is `ax.rs`'s `Version::Old`,
+  after Dolphin's: the voices' address is a command of its own, the output has no volume, and a
+  voice can change once a millisecond. `--dump-audio FILE.wav` writes what a game plays, `--mute`
+  or not. The settings block of the clock (`exi.rs`) says stereo: that game asks there.
+- **Rayman Raving Rabbids** (RRBE41, `games/rabbids`), 26 December 2026: its disc has the program
+  with all 24,389 names (`files/jaderevo_r.elf`). It starts at the first try; played by scripted
+  presses, muted, through the films, the save, the arena and the first game, drawn with the pointer.
+  Its controller library is KPAD's first (records of 136 bytes, `pad::STATUS_2006`). Its
+  sound was measured in a file, not listened to. Not tried: a real controller, the games
+  that shake both hands. The tutorial's film has a thin upright line at its middle.
+- Settings are kept by game, in `sb4-recomp/<title>`.
 
 ## What another game still lacks
 
@@ -334,7 +406,7 @@ Remote on this engine, a gamepad's sensors, the remote's speaker in the template
    initial time delay or the DSP ROM's polyphase rate converter, done as linear).
 5. **The settings menu, its look and the launcher** are drawn from Galaxy 2's files
    (`crates/look`, `crates/render`: `room.rs`, `overlay/art.rs`, `prompts.rs`, `titlebar.rs`), and
-   the settings folder is shared with FaceShip's (`sb4-recomp`): each game needs its own.
+   not in each game's own look.
 6. **The renderer's guesses** (which draw is the sky, the shadow, the HUD) were made on Galaxy 2.
 
 ## Stages

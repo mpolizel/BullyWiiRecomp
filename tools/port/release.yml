@@ -100,8 +100,10 @@ jobs:
       - name: Draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          NOTES: |
+            @NOTES@
         run: |
           set -euo pipefail
           cd out && sha256sum * > SHA256SUMS.txt
           PRE=""; [[ "$GITHUB_REF_NAME" == *rc* ]] && PRE="--prerelease"
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft $PRE --title "$NAME $GITHUB_REF_NAME" --notes "" *
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft $PRE --title "$NAME $GITHUB_REF_NAME" --notes "$NOTES" *

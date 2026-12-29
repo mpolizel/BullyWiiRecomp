@@ -19,7 +19,7 @@ use crate::prompts::Wii;
 use sb4_settings::{
     Action, ANISOTROPY_LEVELS, AspectRatio, ColorDepth, CoStar, DisplaySettings, FramerateCap, GamepadBind, HDR_BLACK_LEVEL, HDR_GLOW,
     HDR_HIGHLIGHTS, HDR_MIDPOINT, HDR_PAPER_WHITE, HDR_PEAK, HDR_SATURATION, HdrSignal, HudPlacement, InputBind, InputSettings, InternalResolution, MSAA_LEVELS,
-    NATIVE_ASPECT, PadKind, Pairing, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, SensorBar, Settings, Slot,
+    NATIVE_ASPECT, PadKind, Pairing, PerformanceOverlay, PointerSource, Preset, PromptStyle, Reflex, Settings, Slot,
     TextureFilter, UpscaleQuality, Upscaler, Vsync, WindowMode, FrameGeneration, Speakers,
 };
 
@@ -231,8 +231,10 @@ pub struct WiiRemote {
     pub battery: u8,
     /// A Nunchuk is plugged into it.
     pub nunchuk: bool,
-    /// It sees the sensor bar now.
-    pub sees_bar: bool,
+    /// A MotionPlus is in it or plugged into it.
+    pub motion_plus: bool,
+    /// Its MotionPlus has learnt where it rests, and points.
+    pub turns_point: bool,
 }
 
 /// No gamepad at all.
@@ -1963,8 +1965,10 @@ impl Pages<'_> {
                 graphics.path_tracing_bounces = bounces[i];
             }
             rows.note(ui, cx, "With more, light reaches further into the shade; each one costs more time.", color::FAINT());
-            page::switch_row(ui, cx, rows, "Drop shadow when jumping", "path_tracing_jump_shadow", &mut graphics.path_tracing_jump_shadow);
-            rows.note(ui, cx, "In the air, Mario's shadow falls straight under him, to show where he will land.", color::FAINT());
+            if sb4_settings::profile().drop_shadow {
+                page::switch_row(ui, cx, rows, "Drop shadow when jumping", "path_tracing_jump_shadow", &mut graphics.path_tracing_jump_shadow);
+                rows.note(ui, cx, "In the air, Mario's shadow falls straight under him, to show where he will land.", color::FAINT());
+            }
             if host.kits.dlss {
                 page::switch_row(ui, cx, rows, "Ray Reconstruction", "ray_reconstruction", &mut graphics.ray_reconstruction);
                 rows.note(
@@ -2136,7 +2140,7 @@ impl Pages<'_> {
             &[
                 "Invert stick pointer up and down",
                 "Point by turning the gamepad",
-                "Shake the gamepad to spin",
+                shake_row(),
                 "Point with the touchpad",
             ],
         );
@@ -2210,7 +2214,7 @@ impl Pages<'_> {
             None => rows.note(
                 ui,
                 cx,
-                "A Wii Remote paired with this computer plays as on the console: its buttons, its pointer by a sensor bar, its own shakes and tilts, its Nunchuk and its vibration. Pair it first: on Windows with the button on this page of the game's own menu, elsewhere in the system's Bluetooth settings. Then press a button on it.",
+                "A Wii Remote paired with this computer plays as on the console: its buttons, its own shakes and tilts, its Nunchuk and its vibration, and its pointer by how it turns, with a MotionPlus (inside the remote, or plugged into it; no sensor bar is needed). Pair it first: on Windows with the button on this page of the game's own menu, elsewhere in the system's Bluetooth settings. Then press a button on it.",
                 color::DIM(),
             ),
             Some(WiiRemotes::Unreadable(why)) => rows.note(ui, cx, &format!("Wii Remotes cannot be read: {why}."), color::WARN()),
@@ -2223,23 +2227,21 @@ impl Pages<'_> {
                         let battery = first.battery;
                         let found = if first.nunchuk { format!("Wii Remote and Nunchuk connected, battery {battery} of 4.") } else { format!("Wii Remote connected, battery {battery} of 4.") };
                         rows.note(ui, cx, &found, color::DIM());
-                        let bar = if first.sees_bar { "It sees the sensor bar." } else { "It does not see the sensor bar. Point it at the bar's lights." };
-                        rows.note(ui, cx, bar, color::DIM());
+                        let pointer = match (first.motion_plus, first.turns_point) {
+                            (true, true) => "Its MotionPlus points by how the remote turns.",
+                            (true, false) => "Lay the remote down still for a moment: its MotionPlus learns where it rests, then points.",
+                            (false, _) => "It has no MotionPlus, so it does not point. A Wii Remote Plus has one inside; an older remote takes the MotionPlus add-on.",
+                        };
+                        rows.note(ui, cx, pointer, if first.motion_plus { color::DIM() } else { color::WARN() });
                     }
                 }
-                if self.settings.input.co_star == CoStar::WiiRemote {
+                if sb4_settings::profile().co_star && self.settings.input.co_star == CoStar::WiiRemote {
                     match remotes[1] {
                         None => rows.note(ui, cx, "No second Wii Remote yet. Press a button on it.", color::DIM()),
                         Some(second) => rows.note(ui, cx, &format!("Second Wii Remote connected, battery {} of 4.", second.battery), color::DIM()),
                     }
                 }
             }
-        }
-        let bars = SensorBar::ALL;
-        let labels: Vec<&str> = bars.iter().map(|b| b.label()).collect();
-        let current = bars.iter().position(|b| *b == self.settings.input.sensor_bar);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Sensor bar", "sensor_bar", &labels, current, remote) {
-            self.settings.input.sensor_bar = bars[i];
         }
         page::slider_row(
             ui,
@@ -2254,26 +2256,29 @@ impl Pages<'_> {
         );
         rows.space(8.0);
 
-        rows.heading(ui, cx, "Second player");
-        let players = CoStar::ALL;
-        // A list: five choices do not fit side by side on a small window.
-        let items: Vec<String> = players.iter().map(|p| p.label().to_string()).collect();
-        let current = players.iter().position(|p| *p == self.settings.input.co_star);
-        let control = rows.labeled(ui, cx, "Co-Star Luma", true);
-        let keys = rows.keys();
-        let label = self.settings.input.co_star.label();
-        if let Some(i) = self.dropdown(ui, cx, control, Id::new("co_star"), label, items, current, keys) {
-            self.settings.input.co_star = players[i];
+        // Only a game with a second player who helps (the Galaxies' Co-Star) offers one.
+        if sb4_settings::profile().co_star {
+            rows.heading(ui, cx, "Second player");
+            let players = CoStar::ALL;
+            // A list: five choices do not fit side by side on a small window.
+            let items: Vec<String> = players.iter().map(|p| p.label().to_string()).collect();
+            let current = players.iter().position(|p| *p == self.settings.input.co_star);
+            let control = rows.labeled(ui, cx, "Co-Star Luma", true);
+            let keys = rows.keys();
+            let label = self.settings.input.co_star.label();
+            if let Some(i) = self.dropdown(ui, cx, control, Id::new("co_star"), label, items, current, keys) {
+                self.settings.input.co_star = players[i];
+            }
+            let note = match self.settings.input.co_star {
+                CoStar::Off => "A second player points at the screen and helps Mario: holds enemies still, grabs coins, shoots Star Bits.",
+                CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick, or with I, J, K and L.",
+                CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
+                CoStar::Headset => "The second player wears the headset: the right controller points, its lower button holds and grabs, its trigger shoots, its upper button or a swing spins. Player 1 plays on the computer's screen.",
+                CoStar::WiiRemote => "The second Wii Remote, as on the console: it points, A holds and grabs, B shoots, a shake spins. Switch on Wii Remote above.",
+            };
+            rows.note(ui, cx, note, color::DIM());
+            rows.space(8.0);
         }
-        let note = match self.settings.input.co_star {
-            CoStar::Off => "A second player points at the screen and helps Mario: holds enemies still, grabs coins, shoots Star Bits.",
-            CoStar::Mouse => "The mouse points. Left click holds and grabs, right click shoots, middle click spins. Player 1 points with the right stick, or with I, J, K and L.",
-            CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
-            CoStar::Headset => "The second player wears the headset: the right controller points, its lower button holds and grabs, its trigger shoots, its upper button or a swing spins. Player 1 plays on the computer's screen.",
-            CoStar::WiiRemote => "The second Wii Remote, as on the console: it points, A holds and grabs, B shoots, a shake spins. Switch on Wii Remote above.",
-        };
-        rows.note(ui, cx, note, color::DIM());
-        rows.space(8.0);
 
         rows.heading(ui, cx, "Pointer and sticks");
         let sources = PointerSource::ALL;
@@ -2361,15 +2366,22 @@ impl Pages<'_> {
             input.motion_pointer,
         );
         page::switch_row(ui, cx, rows, "Point with the touchpad", "touchpad_pointer", &mut input.touchpad_pointer);
-        page::switch_row(ui, cx, rows, "Shake the gamepad to spin", "motion_shake", &mut input.motion_shake);
-        page::switch_row(ui, cx, rows, "Tilt the gamepad to steer", "motion_tilt", &mut input.motion_tilt);
+        page::switch_row(ui, cx, rows, shake_row(), "motion_shake", &mut input.motion_shake);
+        let tilts = sb4_settings::profile().tilts;
+        if tilts || host.wheel {
+            page::switch_row(ui, cx, rows, "Tilt the gamepad to steer", "motion_tilt", &mut input.motion_tilt);
+        }
         if host.wheel {
             page::switch_row(ui, cx, rows, "Hold the Wii Remote sideways (wheel)", "held_sideways", &mut input.held_sideways);
         }
         rows.note(
             ui,
             cx,
-            "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way.",
+            if !tilts {
+                "PlayStation and Switch pads. The pointer follows the gamepad while it points."
+            } else {
+                "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way."
+            },
             color::DIM(),
         );
 
@@ -2385,8 +2397,8 @@ impl Pages<'_> {
         // The action column is as wide as its longest name and the Wii control after it (the
         // rows are 40 tall, the icon 0.62 of that), so the four binding columns get the rest:
         // "L Stick Right" and "R Stick Click" are their longest, and need the room.
-        let widest_action = Action::ALL
-            .iter()
+        let widest_action = sb4_settings::profile()
+            .actions()
             .map(|a| cx.theme.measure(Face::Body, a.does(), TEXT * s))
             .fold(0.0, f32::max);
         let label_width = (widest_action + 40.0 * s * 0.62 + 7.0 * s).min(strip.width() * 0.25);
@@ -2412,7 +2424,7 @@ impl Pages<'_> {
         }
 
         let threshold = self.settings.input.trigger_threshold;
-        for action in Action::ALL {
+        for action in sb4_settings::profile().actions() {
             let strip = rows.row(ui, cx, 40.0);
             rows.y -= 2.0 * s;
             let keys = rows.keys();
@@ -2504,12 +2516,12 @@ impl Pages<'_> {
             }
         }
 
-        // An action nothing does is said so, not left to be found out in the game. (The 1 and
-        // 2 buttons do nothing with one player, and may stay unbound.)
+        // An action nothing does is said so, not left to be found out in the game. (One that
+        // does nothing there may stay unbound.)
         let input = &self.settings.input;
-        let needed = |a: &Action| !matches!(a, Action::One | Action::Two);
+        let game = sb4_settings::profile();
         let missing = |unbound: &dyn Fn(Action) -> bool| -> Vec<&'static str> {
-            Action::ALL.iter().filter(|a| needed(a) && unbound(**a)).map(|a| a.does()).collect()
+            game.actions().filter(|a| !game.idle.contains(a) && unbound(*a)).map(|a| a.does()).collect()
         };
         for (device, names) in [
             ("keyboard and mouse", missing(&|a| input.keyboard.shown(a).is_none())),
@@ -3333,6 +3345,11 @@ pub fn settings_screen(
         *screen.row = *screen.row_count - 1;
     }
     None
+}
+
+/// What the Controls page calls shaking the gamepad: the Galaxies' spin, or just the shake.
+fn shake_row() -> &'static str {
+    if sb4_settings::profile().co_star { "Shake the gamepad to spin" } else { "Shake with the gamepad" }
 }
 
 #[cfg(test)]

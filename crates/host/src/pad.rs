@@ -79,6 +79,20 @@ pub struct Speaker {
     pub volume: u32,
 }
 
+/// The size of the records of KPAD's first version (2006, Rayman Raving Rabbids), which differ
+/// from the later ones: see [`first_version`].
+pub const STATUS_2006: usize = 0x88;
+
+/// A record as KPAD's first version had it: the kind of remote in a whole word, and what the
+/// later ones have beside the kind at the end.
+fn first_version(record: &[u8; STATUS_SIZE]) -> [u8; STATUS_2006] {
+    let mut old = [0u8; STATUS_2006];
+    old[..0x7C].copy_from_slice(&record[..0x7C]);
+    old[0x5C..0x60].copy_from_slice(&u32::from(record[0x5C]).to_be_bytes());
+    (old[0x84], old[0x85]) = (record[0x5E], record[0x5D]);
+    old
+}
+
 /// The channels that can have a remote: the first player's and the second player's.
 const REMOTES: usize = 2;
 /// The speaker's sample rate: what the library's configuration of it (rate value 2000) makes of
@@ -409,7 +423,10 @@ fn read_into(c: &mut Cpu, result: u32) {
     // (The first player's records are made from the first read on, announced or not.)
     let Some(remote) = remote.filter(|_| chan == 0 || connected(chan)) else {
         // No remote: what KPAD writes when the probe finds nothing.
-        if length > 0 {
+        if length > 0 && library.status_size == STATUS_2006 {
+            mem.w32(records + 0x5C, u32::from(kpad::DEV_NONE));
+            mem.w8(records + 0x85, WPAD_ERR_NO_CONTROLLER);
+        } else if length > 0 {
             mem.w8(records + 0x5C, kpad::DEV_NONE);
             mem.w8(records + 0x5D, WPAD_ERR_NO_CONTROLLER);
             mem.w8(records + 0x5F, 0);
@@ -445,7 +462,7 @@ fn read_into(c: &mut Cpu, result: u32) {
         }
         let reader = slot.get_or_insert_with(|| {
             let synth = if library.device(chan) == kpad::DEV_NUNCHUK { Synth::new() } else { Synth::core() };
-            Reader { synth: synth.tilting(port().pads_tilt()).held_sideways(sideways), sideways, last_read: None }
+            Reader { synth: synth.swinging(sb4_settings::profile().swing).tilting(port().pads_tilt()).held_sideways(sideways), sideways, last_read: None }
         });
         let now = Instant::now();
         let elapsed = reader.last_read.map_or(0.0, |t| (now - t).as_secs_f64());
@@ -459,7 +476,12 @@ fn read_into(c: &mut Cpu, result: u32) {
     }
     let size = library.status_size.min(STATUS_SIZE);
     for (i, record) in samples.iter().enumerate() {
-        mem.write_bytes(records + (i * size) as u32, &record.to_bytes()[..size]);
+        let (at, record) = (records + (i * size) as u32, record.to_bytes());
+        if size == STATUS_2006 {
+            mem.write_bytes(at, &first_version(&record));
+        } else {
+            mem.write_bytes(at, &record[..size]);
+        }
     }
     if result != 0 {
         mem.w32(result, ERR_NONE);
@@ -721,6 +743,19 @@ mod tests {
 
     fn after(start: Instant, ms: u64) -> Instant {
         start + Duration::from_millis(ms)
+    }
+
+    #[test]
+    fn the_first_library_has_its_errors_at_the_end_of_the_record() {
+        let mut record = [0u8; STATUS_SIZE];
+        for (i, b) in record.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let old = first_version(&record);
+        assert_eq!(old[..0x5C], record[..0x5C]);
+        assert_eq!(old[0x5C..0x60], [0, 0, 0, 0x5C]);
+        assert_eq!(old[0x60..0x7C], record[0x60..0x7C]);
+        assert_eq!(old[0x7C..0x88], [0, 0, 0, 0, 0, 0, 0, 0, 0x5E, 0x5D, 0, 0]);
     }
 
     #[test]

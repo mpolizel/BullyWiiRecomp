@@ -311,6 +311,8 @@ impl VrPad {
             (Action::Shake, _) => VrInput::Itself(Right),
             (Action::Plus, Touch | Index) => VrInput::Secondary(Left),
             (Action::Plus, _) => VrInput::Menu(Right),
+            // (No game told of so far has the Nunchuk's own shake in a headset.)
+            (Action::NunchukShake, _) => return None,
             // A simple controller has nothing more.
             (_, Simple) => return None,
             (Action::B, _) => VrInput::Trigger(Right),
@@ -551,11 +553,14 @@ pub enum Action {
     DpadDown,
     DpadLeft,
     DpadRight,
+    /// The Wii Remote shaken, and with it the Nunchuk where the game does not tell them apart.
     Shake,
+    /// The Nunchuk shaken by itself, in games that do ([`crate::Profile::has`]).
+    NunchukShake,
 }
 
 impl Action {
-    pub const COUNT: usize = 17;
+    pub const COUNT: usize = 18;
 
     /// Every action, in the order the settings file lists them.
     pub const ALL: [Action; Action::COUNT] = [
@@ -576,6 +581,7 @@ impl Action {
         Action::DpadLeft,
         Action::DpadRight,
         Action::Shake,
+        Action::NunchukShake,
     ];
 
     pub fn index(self) -> usize {
@@ -602,6 +608,7 @@ impl Action {
             Action::DpadLeft => "dpad_left",
             Action::DpadRight => "dpad_right",
             Action::Shake => "shake",
+            Action::NunchukShake => "nunchuk_shake",
         }
     }
 
@@ -609,27 +616,9 @@ impl Action {
         Action::ALL.into_iter().find(|a| a.name() == name)
     }
 
-    /// What the action does in the game, for menus.
+    /// What the action does in the game that runs, for menus ([`crate::Profile::does`]).
     pub fn does(self) -> &'static str {
-        match self {
-            Action::StickUp => "Move Up",
-            Action::StickDown => "Move Down",
-            Action::StickLeft => "Move Left",
-            Action::StickRight => "Move Right",
-            Action::A => "Jump",
-            Action::B => "Shoot, Tongue",
-            Action::Z => "Crouch",
-            Action::C => "Center Camera",
-            Action::One => "1 Button",
-            Action::Two => "2 Button",
-            Action::Plus => "Pause",
-            Action::Minus => "Pause (Minus)",
-            Action::DpadUp => "Look Around",
-            Action::DpadDown => "Camera Back",
-            Action::DpadLeft => "Camera Left",
-            Action::DpadRight => "Camera Right",
-            Action::Shake => "Spin",
-        }
+        crate::profile().does(self)
     }
 
     /// The Wii Remote or Nunchuk input the action is, for menus.
@@ -652,6 +641,7 @@ impl Action {
             Action::DpadLeft => "D-Pad Left",
             Action::DpadRight => "D-Pad Right",
             Action::Shake => "Shake",
+            Action::NunchukShake => "Nunchuk Shake",
         }
     }
 }
@@ -823,9 +813,14 @@ fn layout<T: Copy>(binds: &[(Action, T)], alts: &[(Action, T)]) -> Bindings<T> {
 /// looks around and F goes back. Esc pauses. The arrow keys move as well, Enter is A and
 /// Backspace B, so the game's menus can be worked from the keyboard alone.
 pub fn default_keyboard() -> Bindings<InputBind> {
+    keyboard_for(crate::profile())
+}
+
+/// [`default_keyboard`] in the game `profile` describes.
+pub(crate) fn keyboard_for(profile: &crate::Profile) -> Bindings<InputBind> {
     use Action as Act;
     use InputBind::{Key as K, Mouse as M};
-    layout(
+    let mut bindings = layout(
         &[
             (Act::StickUp, K(Key::KeyW)),
             (Act::StickDown, K(Key::KeyS)),
@@ -856,7 +851,9 @@ pub fn default_keyboard() -> Bindings<InputBind> {
             (Act::C, M(MouseButton::Middle)),
             (Act::Shake, K(Key::KeyE)),
         ],
-    )
+    );
+    profile.place_keys(&mut bindings);
+    bindings
 }
 
 /// The layout players know from the game's own release for a gamepad: the left stick moves,
@@ -865,13 +862,20 @@ pub fn default_keyboard() -> Bindings<InputBind> {
 ///
 /// The right bumper is A as well: with the right thumb on the stick that points, it is the
 /// only way to hold A on what the pointer is over (Pull Stars). The left bumper puts the
-/// camera behind Mario and the D-pad turns it. The 1 and 2 buttons, which the game does not
-/// use with one player, are left for the player to bind.
+/// camera behind Mario and the D-pad turns it. The 1 and 2 buttons, which Galaxy does not use
+/// with one player, are left for the player to bind there (the right stick's click puts the
+/// pointer back in the middle). Another game's profile moves what it needs elsewhere
+/// ([`crate::Profile::gamepad`]).
 pub fn default_gamepad() -> Bindings<GamepadBind> {
+    gamepad_for(crate::profile())
+}
+
+/// [`default_gamepad`] in the game `profile` describes.
+pub(crate) fn gamepad_for(profile: &crate::Profile) -> Bindings<GamepadBind> {
     use Action as Act;
     use AxisDirection::{Negative, Positive};
     use GamepadBind::{Axis, Button};
-    layout(
+    let mut bindings = layout(
         &[
             (Act::StickUp, Axis(PadAxis::LeftStickY, Positive)),
             (Act::StickDown, Axis(PadAxis::LeftStickY, Negative)),
@@ -894,7 +898,9 @@ pub fn default_gamepad() -> Bindings<GamepadBind> {
             (Act::B, Button(PadButton::East)),
             (Act::Shake, Button(PadButton::North)),
         ],
-    )
+    );
+    profile.place(&mut bindings);
+    bindings
 }
 
 /// Swaps the bottom and right face buttons wherever they are bound: A and B on an Xbox pad,
@@ -1147,7 +1153,7 @@ mod tests {
     fn default_layouts_reach_everything_the_game_asks_for() {
         let kb = default_keyboard();
         let pad = default_gamepad();
-        for action in Action::ALL {
+        for action in crate::profile().actions() {
             assert!(kb.get(action).is_some(), "{action:?} has no key");
             // The 1 and 2 buttons do nothing with one player; the pad leaves them to the player.
             let unused = matches!(action, Action::One | Action::Two);

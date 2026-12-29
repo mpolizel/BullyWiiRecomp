@@ -8,13 +8,14 @@
 //! - `frame`: the number of the last frame handed to the screen (as `--press` counts them).
 //! - `shot PATH`: the next game frame drawn, written as a PNG as `--dump-frames` writes one.
 //! - `press FRAMES BUTTONS [HELD]`: FRAMES frames from now, BUTTONS (`A`, `A+B`, names as
-//!   `--press` takes them, `SPIN` only pressed once) pressed once, or held for HELD frames; a
+//!   `--press` takes them, `SPIN` and `NSPIN` only pressed once) pressed once, or held for HELD frames; a
 //!   hold ends without letting go of what a `--hold` still holds.
 //! - `stick X Y` and `point X Y` (from the first of them on, the player's own stick and pointer
 //!   are not read any more, as with `--stick` and `--point`):
 //! - `stick X Y`: the Nunchuk stick at X, Y (each from -1 to 1, y up) from the next frame on,
 //!   as `--stick` puts it; `stick 0 0` lets it go.
 //! - `point X Y`: the remote points at X, Y (each from -1 to 1, x right, y down), as `--point`.
+//! - `look X Y`: a gamepad's right stick at X, Y (y up), in games whose camera it turns.
 //! - `state`: the game's thread prints its registers, call stack and threads at its next poll
 //!   point (`[diag] guest state on request` in the log), as at `--timeout`; the game goes on.
 //! - `peek ADDRESS [WORDS]`: the game's memory there, in words of 4 bytes (8 if not said).
@@ -44,7 +45,10 @@ enum Command {
     Shot(PathBuf),
     Press { after: u64, bits: u32, held: Option<u64> },
     Stick([f32; 2]),
+    Look([f32; 2]),
     Point([f32; 2]),
+    /// The next frame written to a file (`SB4_RECORD`).
+    Record,
     State,
     Peek { at: u32, words: u32 },
     Dump { at: u32, bytes: u32, path: PathBuf },
@@ -52,7 +56,7 @@ enum Command {
     Exit,
 }
 
-const USAGE: &str = "frame | shot PATH | press FRAMES BUTTONS [HELD] | stick X Y | point X Y | state | peek ADDRESS [WORDS] | dump ADDRESS BYTES PATH | poke ADDRESS WORD | exit";
+const USAGE: &str = "frame | shot PATH | press FRAMES BUTTONS [HELD] | stick X Y | point X Y | look X Y | state | peek ADDRESS [WORDS] | dump ADDRESS BYTES PATH | poke ADDRESS WORD | exit";
 
 fn number(text: &str) -> Option<u64> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -75,17 +79,22 @@ fn parse(line: &str) -> Result<Command, String> {
             let bits = buttons.split('+').try_fold(0u32, |bits, name| crate::parse_button(name).map(|b| bits | b)).ok_or_else(bad)?;
             let held = match held {
                 [] => None,
-                [frames] => Some(number(frames).filter(|&f| f > 0 && bits & crate::SPIN == 0).ok_or_else(bad)?),
+                [frames] => Some(number(frames).filter(|&f| f > 0 && bits & (crate::SPIN | crate::NUNCHUK_SPIN) == 0).ok_or_else(bad)?),
                 _ => return Err(bad()),
             };
             Command::Press { after, bits, held }
         }
-        ("stick" | "point", [x, y]) => {
+        ("stick" | "point" | "look", [x, y]) => {
             let unit = |v: &str| v.parse::<f32>().ok().filter(|v| (-1.0..=1.0).contains(v)).ok_or_else(bad);
             let at = [unit(x)?, unit(y)?];
-            if word == "stick" { Command::Stick(at) } else { Command::Point(at) }
+            match word {
+                "stick" => Command::Stick(at),
+                "look" => Command::Look(at),
+                _ => Command::Point(at),
+            }
         }
         ("state", []) => Command::State,
+        ("record", []) => Command::Record,
         ("peek", [at, words @ ..]) if words.len() <= 1 => {
             let at = number(at).filter(|&a| a <= u64::from(u32::MAX)).ok_or_else(bad)? as u32;
             let words = words.first().map_or(Some(8), |w| number(w).filter(|&w| (1..=256).contains(&w))).ok_or_else(bad)? as u32;
@@ -163,10 +172,18 @@ fn run(line: &str, shown: &Arc<AtomicU64>) {
             sb4_input::stick(at);
             eprintln!("ctl: stick at {},{} from frame {now} (the stick and the pointer are the commands' from now on)", at[0], at[1]);
         }
+        Ok(Command::Look(at)) => {
+            sb4_input::hold_look(at);
+            eprintln!("ctl: looking at {},{} from frame {now}", at[0], at[1]);
+        }
         Ok(Command::Point(at)) => {
             sb4_input::scripted_only();
             sb4_input::point(Some(at));
             eprintln!("ctl: pointing at {},{} from frame {now} (the stick and the pointer are the commands' from now on)", at[0], at[1]);
+        }
+        Ok(Command::Record) => {
+            eprintln!("ctl: the next frame recorded (where SB4_RECORD names a folder), asked for at frame {now}");
+            sb4_hw::record_next_frame();
         }
         Ok(Command::State) => {
             eprintln!("ctl: the game's state asked for at frame {now}");

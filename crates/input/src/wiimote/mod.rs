@@ -18,6 +18,7 @@
 
 #[cfg(target_os = "macos")]
 mod darwin;
+mod gyro;
 mod link;
 #[cfg(windows)]
 mod own;
@@ -126,6 +127,10 @@ pub struct Info {
     pub nunchuk: bool,
     /// It sees the sensor bar now.
     pub sees_bar: bool,
+    /// It has a MotionPlus (built in or plugged in), started; and it points by it, having lain
+    /// still once since.
+    pub motion_plus: bool,
+    pub turns_point: bool,
 }
 
 /// True while remotes are being read: the gamepad readers then leave a Wii Remote alone, which

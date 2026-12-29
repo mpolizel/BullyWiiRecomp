@@ -63,7 +63,12 @@ impl Ipc {
         if self.x1 {
             let request = self.ppc_msg;
             self.acks.push_back(request);
-            self.replies.extend(self.ios.execute(mem, request).into_iter().map(|r| (r, now + REPLY_NANOS)));
+            for (reply, after) in self.ios.execute(mem, request) {
+                // In the order they come due: a disc read that takes its time holds up no other.
+                let due = now + REPLY_NANOS + after;
+                let at = self.replies.partition_point(|&(_, other)| other <= due);
+                self.replies.insert(at, (reply, due));
+            }
         }
         raise
     }

@@ -80,6 +80,16 @@ pub mod bp {
 }
 
 /// Transform-memory ranges sent to the renderer as blocks, in [`Blocks`] order.
+/// Transform registers the hardware leaves unused (0x1027 to 0x103E), where a draw with its depth
+/// frozen is given the plane it takes its depth from: 1 there, then the plane's three numbers (see
+/// [`CommandStream::frozen_plane`]).
+pub const XF_FROZEN: usize = 0x1030;
+/// "Z freeze" (GEN_MODE bit 19): the draw's depth is not its own but that of the plane of the last
+/// triangle drawn without it, wherever it falls. Bully clears the depth behind its mirrors so: a
+/// quad over all of the picture at its own depth of a metre away takes the depth of a speck drawn
+/// far off just before it, and the scene beyond the mirror is drawn in the room again.
+const FREEZES_DEPTH: u32 = 1 << 19;
+
 const XF_BLOCKS: [(usize, usize); 5] = [(0x000, 0x100), (0x400, 0x460), (0x500, 0x600), (0x600, 0x680), (0x1000, 0x1058)];
 const BLOCK_BP: usize = 5;
 const BLOCK_EXTRA: usize = 6;
@@ -110,7 +120,10 @@ const PROJECTION_TYPE: usize = 0x26;
 /// Bytes of the pipe's traffic kept to print when the stream is lost.
 const TAIL: usize = 512;
 
-/// Frames a framebuffer copy may go unused before the renderer is told to drop it.
+/// Frames a framebuffer copy may go unused before memory is looked at (and again after as many)
+/// for whether it is still there: on the console a copy lasts until something is written over
+/// it. (Bully paints its characters' clothes and skin once, and reads them again after minutes
+/// of a menu or a film.)
 const COPY_KEEP_FRAMES: u64 = 600;
 
 /// How long the game waits for the renderer to hand a framebuffer copy back.
@@ -255,6 +268,9 @@ pub struct CommandStream {
     /// Development aid, `SB4_SKIP_DRAWS=<first>-<last>`: the draws of a picture so numbered
     /// (counting from 0, every picture) are not drawn, to find which one draws something.
     skip_draws: Option<(std::ops::RangeInclusive<usize>, usize)>,
+    /// The depth plane of the last triangle drawn without its depth frozen: depth (0 to 1) as
+    /// `a * x + b * y + c` of the place on the screen, in the console's pixels.
+    frozen_plane: Option<[f32; 3]>,
     /// The frame's commands when the game last put a token that calls it back among them: what
     /// it reads of the picture then is read there, whatever was sent since, and no draw after
     /// the token joins the one before it.
@@ -387,6 +403,7 @@ impl CommandStream {
             token_at: None,
             renderer: crate::frame::renderer_now(),
             skip_draws: skip_draws_from_environment(),
+            frozen_plane: None,
         }
     }
 
@@ -570,28 +587,39 @@ impl CommandStream {
         let offset = self.bp[bp::SCISSOR_OFFSET];
         let (off_x, off_y) = ((offset & 0x3FF) as f32 * 2.0, ((offset >> 10) & 0x3FF) as f32 * 2.0);
         let (wd, ht, xo, yo) = (f(0x101A), f(0x101B), f(0x101D), f(0x101E));
-        let (mut lo, mut hi) = ([f32::MAX; 4], [f32::MIN; 4]);
+        let (mut lo, mut hi) = ([f32::MAX; 5], [f32::MIN; 5]);
+        let mut corners: Vec<[f32; 2]> = Vec::new();
         for bytes in self.frame.vertices[first * VERTEX_SIZE..].chunks_exact(VERTEX_SIZE) {
             let v: crate::vertex::Vertex = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) };
             let row = v.matrix[0] as usize * 4;
             let m = |r: usize, c: usize| self.xf.get(row + r * 4 + c).map_or(0.0, |&w| f32::from_bits(w));
             let [x, y, z] = v.position;
             let e = [0, 1, 2].map(|r| m(r, 0) * x + m(r, 1) * y + m(r, 2) * z + m(r, 3));
-            let (cx, cy, cw) = if ortho {
-                (p[0] * e[0] + p[1], p[2] * e[1] + p[3], 1.0)
+            let (cx, cy, cz, cw) = if ortho {
+                (p[0] * e[0] + p[1], p[2] * e[1] + p[3], p[4] * e[2] + p[5], 1.0)
             } else {
-                (p[0] * e[0] + p[1] * e[2], p[2] * e[1] + p[3] * e[2], -e[2])
+                (p[0] * e[0] + p[1] * e[2], p[2] * e[1] + p[3] * e[2], p[4] * e[2] + p[5], -e[2])
             };
             let (sx, sy) = (xo + wd * cx / cw - off_x, yo + ht * cy / cw - off_y);
-            for (i, value) in [sx, sy, v.texcoord[0][0], v.texcoord[0][1]].into_iter().enumerate() {
+            corners.push([sx, sy]);
+            for (i, value) in [sx, sy, v.texcoord[0][0], v.texcoord[0][1], cz / cw].into_iter().enumerate() {
                 lo[i] = lo[i].min(value);
                 hi[i] = hi[i].max(value);
             }
         }
         format!(
-            "screen ({:.1},{:.1})-({:.1},{:.1}) tc0 ({:.3},{:.3})-({:.3},{:.3})",
-            lo[0], lo[1], hi[0], hi[1], lo[2], lo[3], hi[2], hi[3]
+            "genmode {:08x} turn {:.0} screen ({:.1},{:.1})-({:.1},{:.1}) z/w {:.7}..{:.7} (viewport z {} far {}) tc0 ({:.3},{:.3})-({:.3},{:.3})",
+            self.bp[bp::GEN_MODE], self.first_turn(first, &corners), lo[0], lo[1], hi[0], hi[1], lo[4], hi[4], f(0x101C), f(0x101F), lo[2], lo[3], hi[2], hi[3]
         )
+    }
+
+    /// The signed area on screen of the last triangle drawn, of the vertices from `first` on
+    /// (`corners`, where they fall): which way it turns.
+    fn first_turn(&self, first: usize, corners: &[[f32; 2]]) -> f32 {
+        let Some(tri) = self.frame.indices.get(self.frame.indices.len().saturating_sub(3)..).filter(|t| t.len() == 3) else { return 0.0 };
+        let at = |i: u32| corners.get((i as usize).wrapping_sub(first)).copied().unwrap_or([0.0, 0.0]);
+        let (a, b, c) = (at(tri[0]), at(tri[1]), at(tri[2]));
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
     }
 
     /// Every TEV stage's raw setup: colour and alpha combiners, order, konst selection.
@@ -871,6 +899,10 @@ impl CommandStream {
             op::LOAD_XF => {
                 let count = be16(&cmd[1..]) as usize + 1;
                 let base = be16(&cmd[3..]) as usize;
+                if self.tracing() && base <= 0x1026 && base + count > 0x1020 {
+                    let words: Vec<String> = (0..count).map(|i| format!("{:x}={}", base + i, f32::from_bits(be32(&cmd[5 + 4 * i..])))).collect();
+                    eprintln!("[gx-trace] xf {}", words.join(" "));
+                }
                 self.write_xf(base, count, |i| be32(&cmd[5 + 4 * i..]));
             }
             op::LOAD_INDEXED_A | op::LOAD_INDEXED_B | op::LOAD_INDEXED_C | op::LOAD_INDEXED_D => {
@@ -1204,7 +1236,7 @@ impl CommandStream {
         }
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         self.frame.commands.push(Command::ReadCopy(CopyRead { id, width, height, reply }));
-        self.finish_frame(false);
+        self.finish_frame(false, mem);
         let bytes = answer.recv_timeout(READBACK_WAIT).ok().and_then(|rgba| texture::encode_level(format, width, height, &rgba));
         let Some(bytes) = bytes.filter(|b| b.len() == size as usize) else {
             self.readback_failures += 1;
@@ -1264,7 +1296,51 @@ impl CommandStream {
         // looked over for nothing, else.)
         let cutout = self.bp[bp::BLEND_MODE] & 1 == 0 && cuts_out(self.bp[bp::ALPHA_TEST]);
         let within_one = if cutout { coordinates_within_one(&self.frame.vertices[base as usize * VERTEX_SIZE..]) } else { 0 };
+        let frozen = self.bp[bp::GEN_MODE] & FREEZES_DEPTH != 0;
+        self.freeze_depth(frozen);
         self.emit_draw(mem, topology, first_index, index_count, 0, base as usize, within_one);
+        if !frozen && topology == Topology::Triangles {
+            let last = &self.frame.indices[self.frame.indices.len() - 3..];
+            let corners = [last[0], last[1], last[2]].map(|i| self.on_screen(i as usize));
+            if let [Some(a), Some(b), Some(c)] = corners {
+                self.frozen_plane = depth_plane([a, b, c]).or(self.frozen_plane);
+            }
+        }
+    }
+
+    /// Gives the draw about to be made the depth plane it takes its depth from, where `frozen`.
+    fn freeze_depth(&mut self, frozen: bool) {
+        let words = match self.frozen_plane.filter(|_| frozen) {
+            Some([a, b, c]) => [1, a.to_bits(), b.to_bits(), c.to_bits()],
+            None => [0; 4],
+        };
+        if self.xf[XF_FROZEN] != words[0] || words[0] != 0 {
+            self.write_xf(XF_FROZEN, 4, |i| words[i]);
+        }
+    }
+
+    /// Where vertex `index` of this frame falls on the screen, in the console's pixels, and its
+    /// depth (0 to 1), as the transform unit puts it: by its position matrix and the projection.
+    fn on_screen(&self, index: usize) -> Option<[f32; 3]> {
+        let bytes = self.frame.vertices.get(index * VERTEX_SIZE..(index + 1) * VERTEX_SIZE)?;
+        let v: crate::vertex::Vertex = unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast()) };
+        let f = |reg: usize| f32::from_bits(self.xf[reg]);
+        let row = v.matrix[0] as usize * 4;
+        let m = |r: usize, c: usize| self.xf.get(row + r * 4 + c).map_or(0.0, |&w| f32::from_bits(w));
+        let [x, y, z] = v.position;
+        let e = [0, 1, 2].map(|r| m(r, 0) * x + m(r, 1) * y + m(r, 2) * z + m(r, 3));
+        let p = [f(0x1020), f(0x1021), f(0x1022), f(0x1023), f(0x1024), f(0x1025)];
+        let (cx, cy, cz, cw) = if self.xf[0x1026] != 0 {
+            (p[0] * e[0] + p[1], p[2] * e[1] + p[3], p[4] * e[2] + p[5], 1.0)
+        } else {
+            (p[0] * e[0] + p[1] * e[2], p[2] * e[1] + p[3] * e[2], p[4] * e[2] + p[5], -e[2])
+        };
+        if cw.abs() < 1e-12 {
+            return None;
+        }
+        let (sx, sy) = (f(0x101D) + f(0x101A) * cx / cw, f(0x101E) + f(0x101B) * cy / cw);
+        let depth = (f(0x101F) + f(0x101C) * cz / cw) / 16_777_216.0;
+        Some([sx, sy, depth]).filter(|v| v.iter().all(|n| n.is_finite()))
     }
 
     /// Stops textures wrapping round in a cut-out that shows one copy of them at most. Filtering at
@@ -1387,7 +1463,7 @@ impl CommandStream {
             six_bits: false,
         }));
         if self.frame.commands.len() >= MAX_COMMANDS {
-            self.finish_frame(false);
+            self.finish_frame(false, mem);
         }
     }
 
@@ -1652,7 +1728,7 @@ impl CommandStream {
             }));
         }
         if to_display {
-            self.finish_frame(true);
+            self.finish_frame(true, mem);
         }
     }
 
@@ -1796,16 +1872,15 @@ impl CommandStream {
     }
 
     /// The renderer was made again (see [`crate::frame::renderer_remade`]): the frames from
-    /// now on are for `renderer`, which has none of the textures, the kept geometry or the
-    /// framebuffer copies the old one had. All of them are sent again as they are used.
+    /// now on are for `renderer`, which has none of the textures or the kept geometry the old
+    /// one had. All of them are sent again as they are used. The framebuffer copies it was
+    /// given by the old one: a game makes some once and only reads them from then on.
     fn forget_renderer(&mut self, renderer: u64) {
         self.renderer = renderer;
         self.textures.forget_renderer();
         self.geometry = GeometryCache::new(self.geometry.checking());
-        self.copies.clear();
-        self.retired.clear();
         self.retired_geometry.clear();
-        self.frame.evictions.clear();
+        self.frame.evictions.retain(|id| id & COPY_ID != 0);
         self.frame.geometry_evictions.clear();
         self.bound = None;
         self.dirty = ALL_BLOCKS;
@@ -1816,7 +1891,7 @@ impl CommandStream {
 
     /// Sends the frame off to the renderer: `shown`, with the display copy that ends it, or
     /// before one, cut short.
-    fn finish_frame(&mut self, shown: bool) {
+    fn finish_frame(&mut self, shown: bool, mem: Mem) {
         if self.sink.is_none() {
             return;
         }
@@ -1826,8 +1901,11 @@ impl CommandStream {
             self.textures.sweep(self.frame_number, &mut self.frame.evictions);
             self.geometry.sweep(&mut self.frame.geometry_evictions);
             let (now, retired) = (self.frame_number, &mut self.retired);
-            self.copies.retain(|_, c| {
-                let keep = now.saturating_sub(c.used) < COPY_KEEP_FRAMES;
+            self.copies.retain(|&at, c| {
+                let idle = now.saturating_sub(c.used);
+                let keep = idle < COPY_KEEP_FRAMES
+                    || idle % COPY_KEEP_FRAMES >= 60
+                    || mem.bytes(at, c.size).is_some_and(|ram| texture::hash_bytes(ram, 0) == c.hash);
                 if !keep {
                     retired.push(c.id);
                 }
@@ -1851,6 +1929,9 @@ impl CommandStream {
             for command in &mut frame.commands {
                 if let Command::Draw(d) = command {
                     if skipped.contains(counted) {
+                        if shown && self.shown.is_multiple_of(50) {
+                            eprintln!("[gx] skipped draw {counted}: {} indices, depth {:02x} blend {:04x} cull {} viewport {:?}", d.index_count, d.state.depth, d.state.blend, d.state.cull, d.state.viewport.map(f32::from_bits));
+                        }
                         d.index_count = 0;
                     }
                     *counted += 1;
@@ -1893,6 +1974,19 @@ impl CommandStream {
     }
 }
 
+/// The plane through three points on the screen (x, y, depth): depth as `a * x + b * y + c`, or
+/// `None` for three in a line.
+fn depth_plane([p0, p1, p2]: [[f32; 3]; 3]) -> Option<[f32; 3]> {
+    let (d1, d2) = ([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]], [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]]);
+    let across = d1[0] * d2[1] - d1[1] * d2[0];
+    if across.abs() < 1e-6 {
+        return None;
+    }
+    let a = (d1[2] * d2[1] - d2[2] * d1[1]) / across;
+    let b = (d2[2] * d1[0] - d1[2] * d2[0]) / across;
+    Some([a, b, p0[2] - a * p0[0] - b * p0[1]])
+}
+
 /// `SB4_SKIP_DRAWS=<first>-<last>` (or one number), read once: see `CommandStream::skip_draws`.
 fn skip_draws_from_environment() -> Option<(std::ops::RangeInclusive<usize>, usize)> {
     let text = std::env::var("SB4_SKIP_DRAWS").ok()?;
@@ -1906,6 +2000,17 @@ fn skip_draws_from_environment() -> Option<(std::ops::RangeInclusive<usize>, usi
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_depth_plane_goes_through_its_three_points() {
+        let points = [[10.0, 20.0, 0.5], [110.0, 20.0, 0.7], [10.0, 220.0, 0.1]];
+        let [a, b, c] = depth_plane(points).unwrap();
+        for [x, y, depth] in points {
+            assert!((a * x + b * y + c - depth).abs() < 1e-6);
+        }
+        assert!((a * 60.0 + b * 120.0 + c - 0.4).abs() < 1e-6, "between them, as it slopes");
+        assert_eq!(depth_plane([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [2.0, 2.0, 0.5]]), None, "in a line");
+    }
 
     fn load_cp(register: u8, value: u32) -> Vec<u8> {
         let mut v = vec![op::LOAD_CP, register];
@@ -2104,6 +2209,35 @@ mod tests {
         assert!(frames[2].evictions.is_empty());
         assert_eq!(gx.frame.evictions, vec![c.id]);
         assert_eq!(frames.len(), 3);
+    }
+
+    #[test]
+    fn a_copy_made_once_lasts_until_memory_is_written_over_it() {
+        let mem = Mem::new();
+        let mut gx = CommandStream::new();
+        let frames = collect(&mut gx);
+        let mut markers = Vec::new();
+        let (kept, lost) = (0x0010_0000, 0x0020_0000);
+        const A8_HALF: u32 = 7 << 4 | 1 << 9;
+        let mut s = copy(kept, 128, 64, A8_HALF);
+        s.extend(copy(lost, 128, 64, A8_HALF));
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+        mem.write_bytes(lost, &[1u8; 32]);
+        for _ in 0..3 * COPY_KEEP_FRAMES {
+            gx.write(&show(), mem, &mut markers);
+        }
+        // The renderer made again was given the copies: they are read as before.
+        gx.forget_renderer(gx.renderer);
+        let mut s = textured_triangle(kept, texture::format::I8, 64, 32);
+        s.extend(show());
+        gx.write(&s, mem, &mut markers);
+
+        let frames = frames.lock().unwrap();
+        let ids: Vec<u64> = frames[0].commands.iter().filter_map(|c| if let Command::CopyToTexture(c) = c { Some(c.id) } else { None }).collect();
+        let evicted: Vec<u64> = frames.iter().flat_map(|f| f.evictions.iter().copied()).collect();
+        assert_eq!(evicted, [ids[1]]);
+        assert_eq!(bound(frames.last().unwrap(), 0), ids[0]);
     }
 
     #[test]

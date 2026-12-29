@@ -15,6 +15,7 @@
 mod bindings;
 pub mod built;
 mod play;
+mod profile;
 mod region;
 
 pub use bindings::{
@@ -23,6 +24,7 @@ pub use bindings::{
 };
 
 pub use region::{DiscLanguage, Region, unknown_version};
+pub use profile::{Profile, Swing, profile, set_profile};
 pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, LAUNCHER_PIPE, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name, set_system_tag};
 
 use serde::{Deserialize, Serialize};
@@ -146,6 +148,21 @@ pub const TEXTURE_DUMP_DIR_NAME: &str = "texture-dump";
 /// everything they write goes, so that the launcher can move, back up and remove it with the game.
 pub const LAUNCHER_DATA: &str = "RECOMPLAUNCHER_DATA";
 
+/// The game's own folder inside [`APP_DIR_NAME`] (see [`set_game_folder`]).
+static GAME_FOLDER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Gives the game its own folder of settings, saves' backups, crash reports and caches inside
+/// [`APP_DIR_NAME`], named after it (its title, without what a folder's name cannot have), when
+/// RecompLauncher has not given it one: games played from the same computer have bindings and
+/// options of their own, as the launcher's folders give them. Said once, at the start.
+pub fn set_game_folder(title: &str) {
+    let name: String = title.chars().filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !name.is_empty() {
+        let _ = GAME_FOLDER.set(name);
+    }
+}
+
 /// The data folder [`LAUNCHER_DATA`] gives, when it gives one.
 fn launcher_data_dir(value: Option<std::ffi::OsString>) -> Option<PathBuf> {
     value.filter(|v| !v.is_empty()).map(PathBuf::from)
@@ -182,7 +199,19 @@ impl Settings {
                     .map(|h| PathBuf::from(h).join(".config"))
             })
             .unwrap_or_else(|| PathBuf::from("."));
-        base.join(APP_DIR_NAME)
+        match GAME_FOLDER.get() {
+            Some(game) => base.join(APP_DIR_NAME).join(game),
+            None => base.join(APP_DIR_NAME),
+        }
+    }
+
+    /// The settings file all games shared before each had its own folder ([`set_game_folder`]):
+    /// `settings.toml` right in [`APP_DIR_NAME`]. `None` where there is no game's own folder.
+    fn shared_path() -> Option<PathBuf> {
+        GAME_FOLDER.get()?;
+        let own = Self::default_dir();
+        let shared = own.parent()?.join(SETTINGS_FILE_NAME);
+        (std::env::var_os(LAUNCHER_DATA).is_none_or(|v| v.is_empty())).then_some(shared)
     }
 
     /// The settings file: `settings.toml` in [`Settings::default_dir`].
@@ -229,8 +258,20 @@ impl Settings {
     }
 
     /// Reads the default path. A missing or unreadable file gives the defaults.
+    ///
+    /// A game's first start in its own folder takes the options of the file the games shared
+    /// before (display, sound, graphics), but not its controls, which were another game's, nor
+    /// where its game files are.
     pub fn load_or_default() -> Self {
-        Self::load_or_default_from(&Self::default_path())
+        let own = Self::default_path();
+        if !own.is_file()
+            && let Some(Ok(mut shared)) = Self::shared_path().filter(|p| p.is_file()).map(|p| Self::load_from(&p))
+        {
+            shared.input = Default::default();
+            shared.game = Default::default();
+            return shared;
+        }
+        Self::load_or_default_from(&own)
     }
 
     /// Reads `path`. A missing or unreadable file gives the defaults.
@@ -1866,7 +1907,7 @@ impl InputSettings {
 
 impl Default for InputSettings {
     fn default() -> Self {
-        Self {
+        let mut input = Self {
             pointer_source: PointerSource::Auto,
             prompts: PromptStyle::Auto,
             pointer_sensitivity: 1.0,
@@ -1892,7 +1933,10 @@ impl Default for InputSettings {
             // The left stick's click, which no action has: held on its own (pressed with the
             // right one it opens the settings menu instead).
             fast_forward_button: Bound(Some(GamepadBind::Button(PadButton::LeftThumb))),
-        }
+        };
+        // (Nor where the game's profile has given that click to one of its actions.)
+        input.keep_fast_forward_apart();
+        input
     }
 }
 
@@ -2984,7 +3028,7 @@ mod tests {
         assert_eq!(s.game.source(), None);
         assert!(!s.vr.enabled, "VR is off until asked for");
         assert_eq!(s.vr.eye_resolution, EyeResolution::Auto);
-        for action in Action::ALL {
+        for action in profile().actions() {
             assert!(
                 s.input.keyboard.get(action).is_some(),
                 "no default keyboard binding for {action:?}"
@@ -3549,7 +3593,7 @@ mod tests {
         assert_eq!(VrPad::detect("/interaction_profiles/somebody/new_controller"), VrPad::Touch);
         // Touch and Index do everything but 2: the left stick's click is fast-forward.
         for kind in [VrPad::Touch, VrPad::Index] {
-            assert!(Action::ALL.iter().all(|&a| kind.shown(a).is_some() == (a != Action::Two)), "{kind:?}");
+            assert!(profile().actions().all(|a| kind.shown(a).is_some() == (a != Action::Two)), "{kind:?}");
             assert_eq!(kind.shown(Action::Shake), Some(VrInput::Secondary(Hand::Right)));
             assert_eq!(kind.menu(false), VrInput::Secondary(Hand::Right));
         }

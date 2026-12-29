@@ -22,7 +22,7 @@ PORTS = {
     "nsmbw": ("NSMBWWiiRecomp", "New Super Mario Bros. Wii", ["SMNE01"], "Plays from the title screen into World 1-1."),
     "mkwii": ("MKWWiiRecomp", "Mario Kart Wii", ["RMCE01"], "Reaches the menus and drives (2 drives, the stick steers); the GameCube controller is not done yet."),
     "rayman": ("ROWiiRecomp", "Rayman Origins", ["SOJE41"], "Goes from the title screen through the file menu and the opening movie into the first level."),
-    "bully": ("BullyWiiRecomp", "Bully: Scholarship Edition", ["RB7E54"], "Goes through its warning screens and the opening into the game, where Jimmy walks with the Wii Remote and Nunchuk; the rest is still being tested."),
+    "bully": ("BullyWiiRecomp", "Bully: Scholarship Edition", ["RB7E54"], "Plays through the opening, the tutorial and the first fight, with a gamepad's buttons laid out for it and shown in the game's English instructions; the rest is still being tested."),
     "dkcr": ("DKCRWiiRecomp", "Donkey Kong Country Returns", ["SF8E01"], "Plays from the title screen into World 1, with a crash now and then that is being looked into."),
     "epicmickey": ("DEMWiiRecomp", "Disney Epic Mickey", ["SEME4Q"], "Plays from the title screen into its first level, the Mad Doctor's lab."),
     "kirby": ("KRtDWiiRecomp", "Kirby's Return to Dreamland", ["SUKE01"], "Plays from the title screen into the first stage of Cookie Country."),
@@ -111,8 +111,8 @@ def readme(gid):
 **{title}** (Wii) recompiled to run natively on PC: Windows, and Linux (untested so far).
 
 Nothing of the game comes with it. It is built on your PC from your own copy of the game
-({', '.join(ids)}), with the [Wii recomp engine](https://github.com/{OWNER}/WiiRecompEngine) in this
-repository: the game's program is turned into Rust and compiled, and plays on your graphics card
+({', '.join(ids)}), with the Wii recomp engine in this
+repository (see ENGINE.md): the game's program is turned into Rust and compiled, and plays on your graphics card
 with Vulkan, at any resolution and aspect ratio, with the fps unlocked.
 
 ## State
@@ -147,6 +147,20 @@ This project is not affiliated with Nintendo or the game's makers.
 """
 
 
+def notes(gid):
+    """What the draft release says, a line of text to a list entry."""
+    name, title, ids, state = PORTS[gid]
+    return [
+        f"A test version of **{title}** (Wii) for PC. {state} Expect bugs.",
+        "",
+        f"Nothing of the game comes with it: it is built on your PC from your own copy ({', '.join(ids)}), about 15 minutes the first time. How to play it is in the README.",
+        "",
+        "- Windows 10 or newer, 64-bit, with a graphics card that has Vulkan 1.3.",
+        "- The Linux AppImage has not been tested yet.",
+        "- F2 opens the settings, the controls among them.",
+    ]
+
+
 def tracked():
     out = subprocess.run(["git", "ls-files", "-z"], cwd=ROOT, capture_output=True, check=True).stdout
     return [p for p in out.decode().split("\0") if p]
@@ -168,6 +182,7 @@ def main():
     written["README.md"] = readme(gid).encode()
     written["recomplauncher.json"] = (json.dumps(manifest(gid), indent=2, ensure_ascii=False) + "\n").encode()
     workflow = (ROOT / "tools/port/release.yml").read_text(encoding="utf-8").replace("@ID@", gid).replace("@NAME@", name)
+    workflow = workflow.replace("@NOTES@", "\n".join(f"            {line}".rstrip() for line in notes(gid)).lstrip())
     written[".github/workflows/release.yml"] = workflow.encode()
 
     listing = dest / ".export-files"

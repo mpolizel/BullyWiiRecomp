@@ -514,8 +514,8 @@ pub struct Frame {
 static RENDERER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The renderer is being made again (a setting it is made with changed): from the next frame
-/// the game's side sends every texture and run of geometry again, as if new, and forgets its
-/// framebuffer copies. Returns the number the frames made for the new renderer carry in
+/// the game's side sends every texture and run of geometry again, as if new; its framebuffer
+/// copies the new renderer is given by the old one. Returns the number the frames made for the new renderer carry in
 /// [`Frame::renderer`]; frames with a lower one are to be dropped.
 pub fn renderer_remade() -> u64 {
     RENDERER.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1

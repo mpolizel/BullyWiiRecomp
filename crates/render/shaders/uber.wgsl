@@ -827,6 +827,13 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
         let up = max((1.0 + abs(ahead.x)) / max(wider, 1e-6), 1.0 + abs(ahead.y));
         clip = vec4<f32>(ahead * clip.w + vec2<f32>(wider * up, up) * clip.xy, clip.z, clip.w);
     }
+    // "Z freeze": the depth of the plane given (see `XF_FROZEN` in the command stream) where the
+    // vertex falls on the console's screen, which the depth then follows across the triangle.
+    var frozen = -1.0;
+    if (xr(0x30u) != 0u && abs(clip.w) > 1e-12) {
+        let at = vec2<f32>(xrf(0x1Du) + xrf(0x1Au) * clip.x / clip.w, xrf(0x1Eu) + xrf(0x1Bu) * clip.y / clip.w);
+        frozen = clamp(xrf(0x31u) * at.x + xrf(0x32u) * at.y + xrf(0x33u), 0.0, 1.0);
+    }
     clip = widened(clip);
     // Window depth is farZ + zRange * (z / w) in 24-bit units; Vulkan wants 0..1 times w.
     let zrange = xrf(0x1Cu);
@@ -838,6 +845,9 @@ fn clip_position(at: vec3<f32>) -> vec4<f32> {
     // where the console only clamps them.
     if (clip.z >= -clip.w && clip.z <= 0.0) {
         depth = clamp(depth, 0.0, clip.w);
+    }
+    if (frozen >= 0.0) {
+        depth = frozen * clip.w;
     }
     if (panel) {
         // Where it falls on the game's picture (-1 to 1 across and up), at that place on the
@@ -1356,9 +1366,18 @@ fn coord_scale(tc: u32) -> vec2<f32> {
     return vec2<f32>(f32((bpr(0x30u + 2u * tc) & 0xFFFFu) + 1u), f32((bpr(0x31u + 2u * tc) & 0xFFFFu) + 1u));
 }
 
-// Coordinate `tc` in fixed point: texels times 128.
+// Coordinate `tc` in fixed point: texels times 128. Drawn larger than the console's, a pixel's
+// centre can fall right on a texel's edge, where the console's sum is exact and the float one a
+// hair under it or over it; half a unit more gives the console's (Bully's movies, whose texels are
+// put in place by an indirect lookup, had a line of wrong texels there).
 fn fixed_coord(st: vec2<f32>, tc: u32) -> vec2<i32> {
-    return vec2<i32>(st * coord_scale(tc) * 128.0);
+    return vec2<i32>(floor(st * coord_scale(tc) * 128.0 + 0.5));
+}
+
+// Where a fixed-point coordinate is sampled: half a unit (1/256 texel) in, so that one on a
+// texel's edge is never read as the texel before it.
+fn fixed_uv(v: vec2<i32>, size: vec2<f32>) -> vec2<f32> {
+    return (vec2<f32>(v) + 0.5) / (128.0 * size);
 }
 
 fn s11(v: u32) -> i32 {
@@ -2071,7 +2090,7 @@ fn ind_lookup(i: u32) {
         let size = map_size(map);
         let fixed = fixed_coord(st[tc], tc) >> shift;
         let k = coord_scale(tc) / (size * vec2<f32>(vec2<u32>(1u) << shift));
-        let t = vec4<i32>(round(sample_map(map, vec2<f32>(fixed) / (128.0 * size), ddx[tc] * k, ddy[tc] * k) * 255.0));
+        let t = vec4<i32>(round(sample_map(map, fixed_uv(fixed, size), ddx[tc] * k, ddy[tc] * k) * 255.0));
         ind[i] = vec3<i32>(t.a, t.b, t.g);
     }
 }
@@ -2154,7 +2173,7 @@ fn tev_stage(s: u32) {
             // Level of detail from the coordinate before the offset.
             let size = map_size(map);
             let k = coord_scale(tci) / size;
-            uv = vec2<f32>(tevcoord) / (128.0 * size);
+            uv = fixed_uv(tevcoord, size);
             dx *= k;
             dy *= k;
         }

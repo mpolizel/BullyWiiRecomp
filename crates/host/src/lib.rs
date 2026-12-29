@@ -16,6 +16,9 @@ pub use os::{os_panic, os_report};
 pub use port::{Code, Port, Taken};
 pub use sb4_hw::sched;
 pub use sb4_runtime::Cpu;
+/// What the player does, for games that answer some of it themselves.
+pub use sb4_input as input;
+pub use sb4_render::prompts;
 
 use sb4_audio::oneshot::{OneShot, OneShots};
 use sb4_dol::Dol;
@@ -103,6 +106,8 @@ struct Options {
 
 /// Stands for a shake of the remote (the spin) among the bits of a scripted press: no button has it.
 const SPIN: u32 = 1 << 31;
+/// Stands for a shake of the Nunchuk alone, in games that tell the hands apart.
+const NUNCHUK_SPIN: u32 = 1 << 30;
 
 /// A button held for a number of frames from a frame on (`--hold`).
 #[derive(Clone, Copy)]
@@ -349,7 +354,7 @@ pub fn parse_frames(text: &str) -> Result<std::ops::RangeInclusive<u64>, String>
 fn parse_press(text: &str) -> Result<(When, u32), String> {
     let bad = || {
         format!(
-            "--press takes <button>@<seconds> or <button>@f<frame> with a button of A B 1 2 + - UP DOWN LEFT RIGHT Z C or SPIN (a shake of the remote), not {text}"
+            "--press takes <button>@<seconds> or <button>@f<frame> with a button of A B 1 2 + - UP DOWN LEFT RIGHT Z C, SPIN (a shake of the remote) or NSPIN (of the Nunchuk), not {text}"
         )
     };
     let (name, at) = text.split_once('@').ok_or_else(bad)?;
@@ -367,6 +372,7 @@ fn parse_button(name: &str) -> Option<u32> {
     use sb4_input::button;
     Some(match name.to_ascii_uppercase().as_str() {
         "SPIN" => SPIN,
+        "NSPIN" => NUNCHUK_SPIN,
         "A" => button::A,
         "B" => button::B,
         "1" => button::ONE,
@@ -389,7 +395,7 @@ fn parse_hold(text: &str) -> Result<Hold, String> {
     let (what, frame) = text.split_once('@').ok_or_else(bad)?;
     let at = frame.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok()).ok_or_else(bad)?;
     let (name, frames) = what.split_once(':').ok_or_else(bad)?;
-    let bits = parse_button(name).filter(|&bits| bits != SPIN).ok_or_else(bad)?;
+    let bits = parse_button(name).filter(|&bits| bits & (SPIN | NUNCHUK_SPIN) == 0).ok_or_else(bad)?;
     Ok(Hold { bits, at, frames: frames.parse().ok().filter(|&frames| frames > 0).ok_or_else(bad)? })
 }
 
@@ -461,7 +467,10 @@ fn tap(bits: u32) {
     if bits & SPIN != 0 {
         sb4_input::tap_shake();
     }
-    sb4_input::tap(bits & !SPIN);
+    if bits & NUNCHUK_SPIN != 0 {
+        sb4_input::tap_nunchuk_shake();
+    }
+    sb4_input::tap(bits & !(SPIN | NUNCHUK_SPIN));
 }
 
 /// The buttons held by every hold of a player, with `bits` taken up (`on`) or let go: a hold
@@ -1251,6 +1260,9 @@ fn fail(message: String) -> ExitCode {
 /// Frames of the game's start before one shows anything (its black screens and loading draw 2 to
 /// 4 things): from a frame with more on, the game is out of its start and runs at its own speed.
 const BOOT_DRAWS: usize = 10;
+/// A texture at least this large, across and up, is a picture that shows something: a movie's
+/// frame or a still over the whole screen.
+const BOOT_MOVIE: [u32; 2] = [512, 384];
 /// The longest start, in game frames, which runs fast whatever it draws.
 const BOOT_FRAMES: u64 = 600;
 
@@ -1318,7 +1330,10 @@ impl Late {
     /// follows waits for it (held still), so that its first moments are not seen skipped.
     fn start_over(&self, frame: &sb4_hw::gx::Frame) -> bool {
         let draws = frame.commands.iter().filter(|c| matches!(c, sb4_hw::gx::Command::Draw(_))).count();
-        if draws < BOOT_DRAWS && frame.picture < BOOT_FRAMES {
+        // A movie draws one thing, a picture as large as the screen made anew for each frame
+        // (Bully's opening ran at eight times its speed to its end).
+        let movie = frame.uploads.iter().any(|upload| upload.width >= BOOT_MOVIE[0] && upload.height >= BOOT_MOVIE[1]);
+        if draws < BOOT_DRAWS && !movie && frame.picture < BOOT_FRAMES {
             return false;
         }
         sb4_render::boot_fast(false);
@@ -1471,8 +1486,13 @@ fn write_mod_memory(mem: Mem) -> usize {
 /// Runs `game`: what its program's `main` does, whole.
 pub fn run(game: &'static dyn Port) -> ExitCode {
     let _ = PORT.set(game);
+    // Each game keeps its own settings, beside the others' (unless the launcher gives it a
+    // folder of its own anyway).
+    sb4_settings::set_game_folder(game.title());
     // Its settings offer the remote held sideways where the game can be played so.
     sb4_input::set_wheel_game(game.pads().is_some_and(|pads| pads.wheel));
+    // And its own controls, defaults and rows in the menus.
+    sb4_settings::set_profile(sb4_settings::Profile::of(game.code().game_id));
     // The system's language, for the settings' Automatic, before the game's is chosen.
     sb4_look::read_system_language();
     // AMD Anti-Lag on Linux: Mesa before 26.3 has it as a Vulkan layer of its own, which is off
@@ -1488,7 +1508,7 @@ pub fn run(game: &'static dyn Port) -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--timeout <s>] [--until <frame>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q] {}", port().usage());
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN NSPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--timeout <s>] [--until <frame>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q] {}", port().usage());
             return ExitCode::FAILURE;
         }
     };

@@ -10,6 +10,7 @@
 //! Nothing here touches a device or a clock: the reports come in through [`Session::heard`],
 //! what is to be sent comes out of [`Session::poll`], and both are told the time.
 
+use super::gyro::GyroPointer;
 use super::protocol::{self as p, Aim, Bar, Pointer, Report, Scale, StickRange};
 use super::{Info, MOST, Moment, Reading, Real};
 use std::collections::VecDeque;
@@ -54,6 +55,9 @@ const MOVED: f32 = 0.1;
 /// The pointer going this far (of half the picture) is the remote being pointed by a hand: one
 /// lying where it sees the bar points steadily at one place.
 const POINTED: f32 = 0.03;
+/// How far from the screen a remote that points by its MotionPlus is said to be, in metres (the
+/// game's library is told a distance with the pointer; a sofa's).
+const GYRO_DISTANCE: f32 = 2.0;
 /// An extension that would not start is tried again after this long, this many times: one
 /// that was only just plugged in may not answer at once.
 const EXTENSION_AGAIN: Duration = Duration::from_secs(2);
@@ -69,6 +73,12 @@ enum Step {
     Extension(u8),
     ExtensionKind,
     ExtensionCalibration,
+    /// Asks whether a MotionPlus waits to be started; starts it, in the mode that passes a
+    /// Nunchuk through or the one alone; puts it back (to start it again in the other mode).
+    MotionPlusKind,
+    MotionPlusStart,
+    MotionPlusMode,
+    MotionPlusOff,
     /// The camera's two switches, by number.
     Camera(u8),
     /// The camera's state, written before its numbers and again after.
@@ -109,6 +119,20 @@ enum Extension {
     /// A Balance Board or a Wii U Pro Controller: they answer as a remote does with their
     /// part built in, and are not remotes.
     NotARemote,
+    /// A started MotionPlus, passing a Nunchuk's reports through or alone.
+    MotionPlus { nunchuk: bool },
+}
+
+/// Where the remote's MotionPlus is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MotionPlus {
+    /// Not yet asked after.
+    Unknown,
+    None,
+    /// Being started, or started again in another mode: what is plugged in is not started the
+    /// usual way meanwhile (that would put it back).
+    Starting,
+    Started,
 }
 
 /// One remote, from when it was found.
@@ -148,6 +172,12 @@ pub struct Session {
     aim: Option<Aim>,
     moments: Vec<Moment>,
     last: Moment,
+    motion_plus: MotionPlus,
+    gyro: GyroPointer,
+    /// The Nunchuk's own numbers, kept for when a MotionPlus passes its reports through, and the
+    /// buttons it held in its last one (the two kinds of report take turns).
+    nunchuk_numbers: Option<(Scale, StickRange)>,
+    nunchuk_buttons: u32,
 }
 
 impl Session {
@@ -156,6 +186,7 @@ impl Session {
             Step::Status,
             Step::Lights,
             Step::Calibration,
+            Step::MotionPlusKind,
             Step::Camera(0),
             Step::Camera(1),
             Step::CameraState,
@@ -195,7 +226,25 @@ impl Session {
             aim: None,
             moments: Vec::with_capacity(MOST),
             last: Moment::REST,
+            motion_plus: MotionPlus::Unknown,
+            gyro: GyroPointer::default(),
+            nunchuk_numbers: None,
+            nunchuk_buttons: 0,
         }
+    }
+
+    /// What starts what is plugged in: the usual two writes, but only a question while a
+    /// MotionPlus takes its place (the writes would put it back).
+    fn extension_steps(&self) -> Vec<Step> {
+        match self.motion_plus {
+            MotionPlus::Starting | MotionPlus::Started => vec![Step::ExtensionKind],
+            MotionPlus::Unknown | MotionPlus::None => vec![Step::Extension(0), Step::Extension(1), Step::ExtensionKind],
+        }
+    }
+
+    /// A Nunchuk is read, by itself or through a MotionPlus.
+    fn has_nunchuk(&self) -> bool {
+        matches!(self.extension, Extension::Nunchuk | Extension::MotionPlus { nunchuk: true })
     }
 
     /// The report that makes `step`, and what answers it.
@@ -211,6 +260,11 @@ impl Session {
             Step::Extension(_) => write(p::EXTENSION_START_2, &[0x00]),
             Step::ExtensionKind => read(true, p::EXTENSION_KIND, 6),
             Step::ExtensionCalibration => read(true, p::EXTENSION_CALIBRATION, 16),
+            Step::MotionPlusKind => read(true, p::MOTION_PLUS_KIND, 6),
+            Step::MotionPlusStart => write(p::MOTION_PLUS_START, &[0x55]),
+            // With a Nunchuk plugged in (into the MotionPlus, which passes it on when it waits).
+            Step::MotionPlusMode => write(p::MOTION_PLUS_MODE, &[if self.plugged == Some(true) && self.nunchuk_wanted() { p::MOTION_PLUS_WITH_NUNCHUK } else { p::MOTION_PLUS_ALONE }]),
+            Step::MotionPlusOff => write(p::EXTENSION_START, &[0x55]),
             Step::Camera(0) => (p::camera(p::out::CAMERA, true, motor).to_vec(), Answer::None),
             Step::Camera(_) => (p::camera(p::out::CAMERA_2, true, motor).to_vec(), Answer::None),
             Step::CameraState => write(p::CAMERA_STATE, &[0x08]),
@@ -255,7 +309,9 @@ impl Session {
                 if self.extension_again.is_some_and(|at| now >= at) {
                     self.extension_again = None;
                     self.extension_tries += 1;
-                    self.todo.extend([Step::Extension(0), Step::Extension(1), Step::ExtensionKind, Step::Mode]);
+                    let steps = self.extension_steps();
+                    self.todo.extend(steps);
+                    self.todo.push_back(Step::Mode);
                 } else if quiet(self.data_at) && quiet(self.mode_at) {
                     self.todo.push_back(Step::Mode);
                 } else if now.duration_since(self.battery_at) >= BATTERY_EVERY {
@@ -282,6 +338,8 @@ impl Session {
             // It never said what it is: not a remote that is there.
             Step::Status if self.plugged.is_none() => self.dead = true,
             Step::Extension(_) | Step::ExtensionKind => self.extension_failed(now),
+            // A MotionPlus that would not start: the remote is read without it.
+            Step::MotionPlusStart | Step::MotionPlusMode => self.motion_plus_failed(),
             // (Its own numbers, the Nunchuk's, the camera's set-up: the usual numbers serve, and
             // a camera that was not set up sees nothing.)
             _ => {}
@@ -295,6 +353,25 @@ impl Session {
         if self.plugged == Some(true) && self.extension_tries < EXTENSION_TRIES {
             self.extension_again = Some(now + EXTENSION_AGAIN);
         }
+    }
+
+    /// The MotionPlus would not start (or be put back): what is plugged in is started as usual.
+    fn motion_plus_failed(&mut self) {
+        self.motion_plus = MotionPlus::None;
+        self.todo.retain(|step| !matches!(step, Step::MotionPlusStart | Step::MotionPlusMode | Step::MotionPlusOff));
+        if self.plugged == Some(true) {
+            self.no_extension();
+            let steps = self.extension_steps();
+            for step in steps.into_iter().rev() {
+                self.todo.push_front(step);
+            }
+        }
+    }
+
+    /// Whether a Nunchuk is plugged in to be passed through: one was read, or the MotionPlus
+    /// says something is plugged into it.
+    fn nunchuk_wanted(&self) -> bool {
+        self.has_nunchuk() || self.nunchuk_numbers.is_some()
     }
 
     /// Nothing that is read is plugged in, and nothing more is asked of it.
@@ -327,7 +404,7 @@ impl Session {
                     (self.extension_again, self.extension_tries) = (None, 0);
                     if status.extension {
                         // Before whatever else is still to do.
-                        for step in [Step::ExtensionKind, Step::Extension(1), Step::Extension(0)] {
+                        for step in self.extension_steps().into_iter().rev() {
                             self.todo.push_front(step);
                         }
                     }
@@ -340,27 +417,56 @@ impl Session {
             Report::Read { address, data } => match (self.answered(Answer::Read(address)), data) {
                 (Some(Step::Calibration), Ok(block)) => self.scale = p::remote_scale(&block).unwrap_or(Scale::REMOTE),
                 (Some(Step::ExtensionKind), Ok(kind)) if kind.len() >= 6 => {
-                    self.extension = match &kind[2..6] {
-                        nunchuk if *nunchuk == p::NUNCHUK => Extension::Nunchuk,
-                        [_, _, 0x04, 0x02] | [_, _, 0x01, 0x20] => Extension::NotARemote,
+                    self.extension = match (&kind[2..6], p::motion_plus_started(&kind)) {
+                        (_, Some(nunchuk)) => Extension::MotionPlus { nunchuk },
+                        (nunchuk, _) if *nunchuk == p::NUNCHUK => Extension::Nunchuk,
+                        ([_, _, 0x04, 0x02] | [_, _, 0x01, 0x20], _) => Extension::NotARemote,
                         _ => Extension::Other,
                     };
-                    if self.extension == Extension::Nunchuk {
-                        self.todo.push_front(Step::ExtensionCalibration);
+                    match self.extension {
+                        Extension::Nunchuk => self.todo.push_front(Step::ExtensionCalibration),
+                        Extension::MotionPlus { nunchuk } => {
+                            self.motion_plus = MotionPlus::Started;
+                            if nunchuk && let Some((scale, range)) = self.nunchuk_numbers {
+                                (self.nunchuk_scale, self.stick_range) = (scale, range);
+                            }
+                        }
+                        _ => {}
                     }
                 }
                 (Some(Step::ExtensionKind), _) => self.extension_failed(now),
                 (Some(Step::ExtensionCalibration), Ok(block)) => {
                     self.nunchuk_scale = Scale::from_block(&block).unwrap_or(Scale::NUNCHUK);
                     self.stick_range = StickRange::from_block(&block).unwrap_or(StickRange::USUAL);
+                    self.nunchuk_numbers = Some((self.nunchuk_scale, self.stick_range));
+                }
+                (Some(Step::MotionPlusKind), Ok(kind)) if p::motion_plus_waits(&kind) => {
+                    // Started once what is plugged in is known, in the mode that suits it.
+                    self.motion_plus = MotionPlus::Starting;
+                    self.todo.extend([Step::MotionPlusStart, Step::MotionPlusMode]);
+                }
+                (Some(Step::MotionPlusKind), _) if self.motion_plus == MotionPlus::Unknown => self.motion_plus = MotionPlus::None,
+                _ => {}
+            },
+            Report::Ack { report, error } => match (self.answered(Answer::Ack(report)), error) {
+                (Some(Step::Extension(_)), 1..) => self.extension_failed(now),
+                (Some(Step::MotionPlusStart | Step::MotionPlusMode), 1..) => self.motion_plus_failed(),
+                // Started: it takes the extension's place, which is asked what it is now (the
+                // remote may not say that anything changed).
+                (Some(Step::MotionPlusMode), 0) => {
+                    self.no_extension();
+                    self.todo.push_front(Step::Mode);
+                    self.todo.push_front(Step::ExtensionKind);
+                }
+                // Put back to start it in the other mode.
+                (Some(Step::MotionPlusOff), _) => {
+                    self.no_extension();
+                    for step in [Step::MotionPlusMode, Step::MotionPlusStart].into_iter() {
+                        self.todo.push_front(step);
+                    }
                 }
                 _ => {}
             },
-            Report::Ack { report, error } => {
-                if let Some(Step::Extension(_)) = self.answered(Answer::Ack(report)).filter(|_| error != 0) {
-                    self.extension_failed(now);
-                }
-            }
             Report::Data(data) => self.data(&data, now, config),
         }
     }
@@ -369,6 +475,31 @@ impl Session {
         let pulls = self.scale.pulls(data.accel);
         let mut moment = Moment { acc: p::at_most(p::as_the_game_has_it(pulls), p::MOST_PULLS), nunchuk_acc: Moment::REST.nunchuk_acc };
         let mut buttons = data.buttons;
+        let steady = (0..3).all(|axis| (moment.acc[axis] - self.last.acc[axis]).abs() < 0.03);
+        let mut turned = None;
+        if let Extension::MotionPlus { nunchuk } = self.extension {
+            moment.nunchuk_acc = self.last.nunchuk_acc;
+            if let Some(gyro) = p::motion_plus(&data.extension) {
+                turned = Some(self.gyro.feed(&gyro, steady, now, config.sensitivity, config.shape));
+                // A Nunchuk plugged into it or pulled out: it is started again in the other mode.
+                if gyro.plugged != nunchuk && self.motion_plus == MotionPlus::Started {
+                    self.motion_plus = MotionPlus::Starting;
+                    if !gyro.plugged {
+                        self.nunchuk_numbers = None;
+                    } else if self.nunchuk_numbers.is_none() {
+                        self.nunchuk_numbers = Some((Scale::NUNCHUK, StickRange::USUAL));
+                    }
+                    self.todo.push_back(Step::MotionPlusOff);
+                }
+            } else if nunchuk && let Some(passed) = p::passed_nunchuk(&data.extension, &self.stick_range) {
+                self.nunchuk_buttons = passed.buttons;
+                moment.nunchuk_acc = p::at_most(p::as_the_game_has_it(self.nunchuk_scale.pulls(passed.accel)), p::MOST_NUNCHUK_PULLS);
+                self.stick = Some(passed.stick);
+            }
+            if nunchuk {
+                buttons |= self.nunchuk_buttons;
+            }
+        }
         if self.extension == Extension::Nunchuk {
             moment.nunchuk_acc = self.last.nunchuk_acc;
             // (All ones or all noughts: it has nothing to say yet.)
@@ -379,7 +510,16 @@ impl Session {
                 self.stick = Some(nunchuk.stick);
             }
         }
-        self.aim = self.pointer.aim(&data.dots, p::roll(pulls), config.bar, config.sensitivity, config.shape);
+        if matches!(self.extension, Extension::MotionPlus { .. }) {
+            // It points by how it turns, and the Earth's pull says how it is rolled. (A report
+            // of the Nunchuk's between two of its own changes nothing.)
+            if let Some(pos) = turned {
+                let roll = p::roll(pulls).unwrap_or(0.0);
+                self.aim = pos.map(|pos| Aim { pos, horizon: [roll.cos(), roll.sin()], dist: GYRO_DISTANCE });
+            }
+        } else {
+            self.aim = self.pointer.aim(&data.dots, p::roll(pulls), config.bar, config.sensitivity, config.shape);
+        }
         let far = |a: [f32; 3], b: [f32; 3]| (0..3).any(|axis| (a[axis] - b[axis]).abs() > MOVED);
         let pushed = self.stick.is_some_and(|stick| stick != [0.0, 0.0]);
         // Pointing somewhere else is use too: a turn to the side changes nothing the
@@ -447,7 +587,7 @@ impl Session {
         real.horizon = self.aim.map(|aim| (aim.horizon, aim.dist));
         let reading = Reading {
             buttons: self.pressed | self.buttons,
-            stick: self.stick.filter(|_| self.extension == Extension::Nunchuk),
+            stick: self.stick.filter(|_| self.has_nunchuk()),
             pointer: self.aim.map(|aim| aim.pos),
             real,
             idle: now.duration_since(self.active),
@@ -460,13 +600,21 @@ impl Session {
     /// The buttons and the Nunchuk's stick it holds now, taking nothing: for a menu, which is
     /// polled between the game's reads.
     pub fn held(&self, now: Instant) -> Option<(u32, Option<[f32; 2]>)> {
-        self.ready(now).then(|| (self.buttons, self.stick.filter(|_| self.extension == Extension::Nunchuk)))
+        self.ready(now).then(|| (self.buttons, self.stick.filter(|_| self.has_nunchuk())))
     }
 
     /// What the settings page says of it, once it is ready.
     pub fn info(&self, now: Instant) -> Option<Info> {
         let status = self.status.filter(|_| self.ready(now))?;
-        Some(Info { battery: p::battery_level(status.battery), battery_low: status.battery_low, nunchuk: self.extension == Extension::Nunchuk, sees_bar: self.aim.is_some() })
+        let motion_plus = matches!(self.extension, Extension::MotionPlus { .. });
+        Some(Info {
+            battery: p::battery_level(status.battery),
+            battery_low: status.battery_low,
+            nunchuk: self.has_nunchuk(),
+            sees_bar: self.aim.is_some() && !motion_plus,
+            motion_plus,
+            turns_point: motion_plus && self.gyro.points(),
+        })
     }
 }
 
@@ -496,6 +644,8 @@ mod tests {
         accel: [u16; 3],
         dots: [Option<(u16, u16)>; 4],
         extension: [u8; 6],
+        /// A MotionPlus inside it: waiting to be started, or started.
+        motion_plus: Option<bool>,
     }
 
     const NUNCHUK_KIND: [u8; 6] = [0x00, 0x00, 0xA4, 0x20, 0x00, 0x00];
@@ -516,6 +666,7 @@ mod tests {
                 accel: [512, 512, 616],
                 dots: [None; 4],
                 extension: [0xFF; 6],
+                motion_plus: None,
             }
         }
 
@@ -549,6 +700,12 @@ mod tests {
                     let address = u32::from_be_bytes([0, report[2], report[3], report[4]]);
                     let error = if address >> 16 == 0xA4 && self.plugged.is_none() { 7 } else { 0 };
                     self.says.push_back(vec![input::ACK, 0, 0, out::WRITE, error]);
+                    // Started, a MotionPlus takes the extension's place and says so.
+                    if address == p::MOTION_PLUS_MODE && self.motion_plus == Some(false) {
+                        self.motion_plus = Some(true);
+                        self.plug(Some([0x00, 0x00, 0xA4, 0x20, report[6], 0x05]));
+                        self.extension = gyro_frame([8192; 3]);
+                    }
                 }
                 out::READ => {
                     let address = u32::from_be_bytes([0, report[2], report[3], report[4]]);
@@ -563,6 +720,7 @@ mod tests {
                             Self::read_reply(address, Err(7))
                         }
                         (p::EXTENSION_KIND, Some(kind)) => Self::read_reply(address, Ok(&kind)),
+                        (p::MOTION_PLUS_KIND, _) if self.motion_plus == Some(false) => Self::read_reply(address, Ok(&[0x00, 0x00, 0xA6, 0x20, 0x00, 0x05])),
                         (p::EXTENSION_CALIBRATION, Some(_)) => {
                             let block = [0x80, 0x80, 0x80, 0, 0xB3, 0xB3, 0xB3, 0, 228, 28, 128, 228, 28, 128, 0, 0];
                             Self::read_reply(address, Ok(&block))
@@ -609,6 +767,13 @@ mod tests {
         now
     }
 
+    /// A MotionPlus's own report of how fast it turns (yaw, roll, pitch), all three slow, nothing
+    /// plugged into it.
+    fn gyro_frame(raw: [u16; 3]) -> [u8; 6] {
+        let high = |axis: u16| ((axis >> 6) & 0xFC) as u8;
+        [raw[0] as u8, raw[1] as u8, raw[2] as u8, high(raw[0]) | 0x03, high(raw[1]) | 0x02, high(raw[2]) | 0x02]
+    }
+
     fn numbers(sent: &[Vec<u8>]) -> Vec<u8> {
         sent.iter().map(|report| report[0]).collect()
     }
@@ -621,19 +786,20 @@ mod tests {
         let (mut session, mut fake) = (Session::new(0, start), Fake::new());
         assert!(!session.ready(start) && session.take(start).is_none());
         let now = run(&mut session, &mut fake, start, SECOND, false);
-        // Its state, its light, its own numbers, the camera's two switches and five writes, and
-        // what to report. (Nothing is plugged in, so nothing is asked of an extension.)
-        assert_eq!(numbers(&fake.sent), [0x15, 0x11, 0x17, 0x13, 0x1A, 0x16, 0x16, 0x16, 0x16, 0x16, 0x12]);
+        // Its state, its light, its own numbers, whether a MotionPlus is in it, the camera's two
+        // switches and five writes, and what to report. (Nothing is plugged in, so nothing is
+        // asked of an extension.)
+        assert_eq!(numbers(&fake.sent), [0x15, 0x11, 0x17, 0x17, 0x13, 0x1A, 0x16, 0x16, 0x16, 0x16, 0x16, 0x12]);
         assert_eq!(fake.sent[1], [0x11, 0x10], "the first player's light");
-        assert_eq!(fake.sent[3], [0x13, 0x04]);
-        assert_eq!(fake.sent[4], [0x1A, 0x04]);
+        assert_eq!(fake.sent[4], [0x13, 0x04]);
+        assert_eq!(fake.sent[5], [0x1A, 0x04]);
         let written: Vec<(u32, Vec<u8>)> = fake.sent.iter().filter(|r| r[0] == 0x16).map(|r| (u32::from_be_bytes([0, r[2], r[3], r[4]]), r[6..6 + r[5] as usize].to_vec())).collect();
         assert_eq!(written[0], (0xB00030, vec![0x08]));
         assert_eq!(written[1], (0xB00000, p::SENSITIVITY.to_vec()));
         assert_eq!(written[2], (0xB0001A, p::SENSITIVITY_2.to_vec()));
         assert_eq!(written[3], (0xB00033, vec![1]));
         assert_eq!(written[4], (0xB00030, vec![0x08]));
-        assert_eq!(fake.sent[10], [0x12, 0x04, 0x37]);
+        assert_eq!(fake.sent[11], [0x12, 0x04, 0x37]);
         // It reports, and is read: lying flat by its own numbers (0x82 and 0x9C, not the usual),
         // nothing held, pointing at nothing, no Nunchuk.
         assert!(session.ready(now));
@@ -642,11 +808,37 @@ mod tests {
         let reading = session.take(now).unwrap();
         assert_eq!((reading.buttons, reading.stick, reading.pointer), (0, None, None));
         assert_eq!(reading.real.last, Moment::REST);
-        assert_eq!(session.info(now), Some(Info { battery: 4, battery_low: false, nunchuk: false, sees_bar: false }));
+        assert_eq!(session.info(now), Some(Info { battery: 4, battery_low: false, nunchuk: false, sees_bar: false, motion_plus: false, turns_point: false }));
         // The second player's remote shows the second light.
         let (mut second, mut fake) = (Session::new(1, start), Fake::new());
         run(&mut second, &mut fake, start, SECOND, false);
         assert_eq!(fake.sent[1], [0x11, 0x20]);
+    }
+
+    #[test]
+    fn a_remote_with_a_motion_plus_points_by_how_it_turns() {
+        let start = Instant::now();
+        let (mut session, mut fake) = (Session::new(0, start), Fake::new());
+        fake.motion_plus = Some(false);
+        fake.accel = [0x82 << 2, 0x82 << 2, 0x9C << 2];
+        let now = run(&mut session, &mut fake, start, SECOND, false);
+        // Started alone, and never put back by the write that starts other extensions.
+        let written: Vec<(u32, Vec<u8>)> = fake.sent.iter().filter(|r| r[0] == 0x16).map(|r| (u32::from_be_bytes([0, r[2], r[3], r[4]]), r[6..6 + r[5] as usize].to_vec())).collect();
+        assert!(written.contains(&(p::MOTION_PLUS_START, vec![0x55])) && written.contains(&(p::MOTION_PLUS_MODE, vec![p::MOTION_PLUS_ALONE])), "{written:x?}");
+        assert!(!written.iter().any(|(address, _)| *address == p::EXTENSION_START), "{written:x?}");
+        assert_eq!(fake.motion_plus, Some(true));
+        assert!(fake.reporting);
+        // Having lain still it has learnt where it rests, and points; no sensor bar is needed.
+        let info = session.info(now).unwrap();
+        assert!(info.motion_plus && info.turns_point && !info.sees_bar, "{info:?}");
+        let before = session.take(now).unwrap().pointer.expect("it points");
+        // Turned to one side for a fifth of a second, it points elsewhere, along the same height.
+        fake.extension = gyro_frame([8192 + 1500, 8192, 8192]);
+        let now = run(&mut session, &mut fake, now, Duration::from_millis(200), false);
+        fake.extension = gyro_frame([8192; 3]);
+        let now = run(&mut session, &mut fake, now, Duration::from_millis(20), false);
+        let after = session.take(now).unwrap().pointer.expect("it points");
+        assert!((after[0] - before[0]).abs() > 0.1 && (after[1] - before[1]).abs() < 0.02, "{before:?} {after:?}");
     }
 
     #[test]

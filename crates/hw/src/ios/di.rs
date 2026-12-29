@@ -68,6 +68,44 @@ pub struct DiscDrive {
     title: Arc<Title>,
     /// Error code of the last refused command, reported once by "request error".
     last_error: u32,
+    /// Where the last read was and how long (for `SB4_DISC_LOG`).
+    last_read: (u64, u32),
+    /// How long the read just answered takes, in guest nanoseconds.
+    reading: u64,
+}
+
+/// How fast the drive reads, in MB a second of guest time: the console's reads 128 KiB in some
+/// 20 ms, and a read answered at once is not what every game expects. Bully's loader asks for a
+/// piece again while its last read has not had the time to arrive; answered at once, it asked for
+/// the principal's office scene's animations again and again and never showed the scene.
+const DISC_SPEED: f64 = 6.0;
+
+/// The drive's speed; `SB4_DISC_SPEED=<MB a second>` sets another, 0 answers every read at once.
+fn disc_speed() -> Option<f64> {
+    static SPEED: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    *SPEED.get_or_init(|| {
+        let speed = std::env::var("SB4_DISC_SPEED").ok().and_then(|v| v.parse().ok()).unwrap_or(DISC_SPEED);
+        Some(speed).filter(|v: &f64| *v > 0.0)
+    })
+}
+
+/// What a game has done to the bytes read from its files (see [`edit_reads`]).
+static EDIT: std::sync::OnceLock<fn(&std::path::Path, &mut [u8])> = std::sync::OnceLock::new();
+
+/// Has `edit` change what is read from the disc's files before the game gets it: the file's path
+/// and the part of it that was asked for. For words about the Wii Remote, say. Said once,
+/// before the game starts.
+pub fn edit_reads(edit: fn(&std::path::Path, &mut [u8])) {
+    let _ = EDIT.set(edit);
+}
+
+/// Development aid, `SB4_DISC_LOG=1`: every file the game reads from the disc, where and how
+/// much, said in the log (`-vv` says it too, among every other access, too slowly to play). A read
+/// of the same place as the one before also has the game's threads said (`[diag]`): the code
+/// that reads again, which may be trying again what it could not use.
+fn logs_files() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("SB4_DISC_LOG").is_some())
 }
 
 fn be32(b: &[u8], off: usize) -> u32 {
@@ -132,6 +170,8 @@ impl DiscDrive {
             region: std::fs::read(disc.join("disc").join("region.bin")).unwrap_or_default(),
             title,
             last_error: 0,
+            last_read: (u64::MAX, 0),
+            reading: 0,
         })
     }
 
@@ -178,10 +218,16 @@ impl DiscDrive {
                 }
             }
             log_at!(2, "[disc]   {:#x} bytes of {}", to - from, self.extents[index].path.display());
+            if logs_files() {
+                eprintln!("[disc] {:#x} bytes at {:#x} of {}", to - from, from - start, self.extents[index].path.display());
+            }
             let file = self.open.get_mut(&index).unwrap();
             let dest = &mut out[(from - offset) as usize..(to - offset) as usize];
             if file.seek(SeekFrom::Start(from - start)).is_err() || file.read_exact(dest).is_err() {
                 log_at!(1, "[disc] short read from {}", self.extents[index].path.display());
+            }
+            if let Some(edit) = EDIT.get() {
+                edit(&self.extents[index].path, dest);
             }
         }
         out
@@ -212,6 +258,10 @@ impl DiscDrive {
 }
 
 impl Device for DiscDrive {
+    fn reply_after(&mut self) -> u64 {
+        std::mem::take(&mut self.reading)
+    }
+
     fn ioctl(&mut self, mem: Mem, request: u32, input: Buf, output: Buf) -> Reply {
         let arg = |i: u32| if input.len >= 4 * (i + 1) { mem.r32(input.addr + 4 * i) } else { 0 };
         let put = |data: &[u8]| {
@@ -243,6 +293,15 @@ impl Device for DiscDrive {
                     return Reply::Now(result::BAD_ARGUMENT);
                 }
                 log_at!(2, "[disc] read {len:#x} bytes at {offset:#x} to {:08x}", output.addr);
+                if logs_files() {
+                    eprintln!("[disc] read {len:#x} bytes at {offset:#x} to {:08x}", output.addr);
+                    if std::mem::replace(&mut self.last_read, (offset, len)) == (offset, len) {
+                        crate::request_state_dump();
+                    }
+                }
+                if let Some(speed) = disc_speed() {
+                    self.reading = (len as f64 / (speed * 1_000_000.0) * 1e9) as u64;
+                }
                 let data = if request == command::READ {
                     self.read(offset, len as usize)
                 } else {

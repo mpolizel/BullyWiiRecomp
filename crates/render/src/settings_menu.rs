@@ -282,6 +282,8 @@ struct ScreenState {
     row: usize,
     row_count: usize,
     row_moved: bool,
+    /// The row to open on ([`SettingsMenu::go_to_row`]).
+    start_row: Option<usize>,
     popup: Option<Popup>,
     picked: Option<(Id, usize)>,
     toast: Option<(String, f64)>,
@@ -303,6 +305,7 @@ impl Default for ScreenState {
             row: 0,
             row_count: 0,
             row_moved: false,
+            start_row: None,
             popup: None,
             picked: None,
             toast: None,
@@ -352,7 +355,7 @@ impl settings::Pad for PadView {
     }
 
     fn wii_remotes(&self) -> Option<settings::WiiRemotes> {
-        let said = |info: sb4_input::wiimote::Info| settings::WiiRemote { battery: info.battery.min(4), nunchuk: info.nunchuk, sees_bar: info.sees_bar };
+        let said = |info: sb4_input::wiimote::Info| settings::WiiRemote { battery: info.battery.min(4), nunchuk: info.nunchuk, motion_plus: info.motion_plus, turns_point: info.turns_point };
         match sb4_input::remote_state() {
             sb4_input::RemoteState::Off => None,
             sb4_input::RemoteState::Unreadable(why) => Some(settings::WiiRemotes::Unreadable(why)),
@@ -586,6 +589,12 @@ impl SettingsMenu {
         }
     }
 
+    /// Opens next with the keys on the page's row `row` (a development aid: a window that never has the
+    /// focus cannot be scrolled).
+    pub fn go_to_row(&mut self, row: usize) {
+        self.screen.start_row = Some(row);
+    }
+
     /// The renderer could not draw it (see `Renderer::menu_failed`): it closes, and does not open
     /// again, as if its look could not be read (the game would hear nothing while it stood open
     /// unseen).
@@ -623,6 +632,10 @@ impl SettingsMenu {
             }
             screen.focus = Focus::Menu;
             screen.row = 0;
+        }
+        if let Some(row) = screen.start_row.take() {
+            screen.focus = Focus::Panel;
+            screen.row = row;
         }
         screen.cursor = settings::menu_place(tabs, screen.tab, true).unwrap_or(0);
         screen.row_moved = true;
@@ -1657,11 +1670,11 @@ mod tests {
     }
 
     /// The Controls page's row of the first binding: after the prompt style, vibration and its
-    /// strength, the real Wii Remote's switch, its sensor bar and its pointer speed, the second
+    /// strength, the real Wii Remote's switch and its pointer speed, the second
     /// player, the pointer's source, and the pointer speed, two dead zones, the inverted pointer
     /// and the trigger threshold, and pointing by turning, its speed, the touchpad, the shake and
     /// the tilt. On Windows the remote's switch is followed by the button that pairs one.
-    const FIRST_BINDING: usize = if cfg!(windows) { 19 } else { 18 };
+    const FIRST_BINDING: usize = if cfg!(windows) { 18 } else { 17 };
 
     #[test]
     fn a_binding_is_taken_from_the_keyboard_and_from_the_gamepad() {

@@ -19,6 +19,11 @@ const CSR_STATUS: u32 = CSR_EXIINT | CSR_TCINT | CSR_EXTINT;
 const RTC_BASE: u32 = 0x80_0000;
 const SRAM_BASE: u32 = 0x80_0004;
 const SRAM_SIZE: u32 = 64;
+/// The settings' flags in SRAM, and what they are on a console that has been set up: stereo
+/// (0x04), set up (0x08), and 0x20 as Dolphin has it. Older libraries ask here, not in the Wii's own
+/// settings, whether the sound is stereo (`OSGetSoundMode`): Rayman Raving Rabbids was mono.
+const SRAM_FLAGS: usize = 0x13;
+const SRAM_SET_UP: u8 = 0x2C;
 /// Seconds between the Unix epoch and the console clock's epoch (2000-01-01).
 const CLOCK_EPOCH: u64 = 946_684_800;
 
@@ -79,8 +84,12 @@ struct ClockDevice {
 impl ClockDevice {
     fn new() -> Self {
         let mut sram = [0u8; SRAM_SIZE as usize];
-        // Checksums over the (all-zero) settings words: sum and sum of complements.
-        sram[2..4].copy_from_slice(&0xFFFCu16.to_be_bytes());
+        sram[SRAM_FLAGS] = SRAM_SET_UP;
+        // Checksums over the settings words (four, all zero but the last): their sum and the sum
+        // of their complements.
+        let last = SRAM_SET_UP as u16;
+        sram[0..2].copy_from_slice(&last.to_be_bytes());
+        sram[2..4].copy_from_slice(&0xFFFCu16.wrapping_sub(last).to_be_bytes());
         ClockDevice { command: Vec::new(), cursor: 0, writing: false, sram }
     }
 
@@ -263,7 +272,10 @@ mod tests {
         exi.write(0x04, 0x8000_1000, mem);
         exi.write(0x08, 64, mem);
         exi.write(0x0C, 0x03, mem); // DMA read
-        assert_eq!(mem.r16(0x8000_1002), 0xFFFC);
+        let words: Vec<u16> = (0..4).map(|i| mem.r16(0x8000_100C + 2 * i)).collect();
+        assert_eq!(mem.r16(0x8000_1000), words.iter().fold(0, |sum: u16, &w| sum.wrapping_add(w)));
+        assert_eq!(mem.r16(0x8000_1002), words.iter().fold(0, |sum: u16, &w| sum.wrapping_add(!w)));
+        assert_eq!(mem.r8(0x8000_1013) & 4, 4, "stereo");
         exi.write(0x00, 0, mem); // deselect
 
         exi.write(0x00, CSR_CS1, mem);

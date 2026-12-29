@@ -39,10 +39,15 @@ pub fn decode(data: &[u8], name: &str) -> Vec<Image> {
 /// key the game's renderer computes for the same bytes when the game uploads them. `None` for
 /// a paletted picture, which has none.
 pub fn key(data: &[u8]) -> Option<u64> {
-    if !is_tpl(data) || be::u32(data, 4)? == 0 {
+    key_of(data, 0)
+}
+
+/// [`key`] of the file's picture `index`.
+pub fn key_of(data: &[u8], index: usize) -> Option<u64> {
+    if !is_tpl(data) || index >= (be::u32(data, 4)? as usize).min(MAX_IMAGES) {
         return None;
     }
-    let header = be::u32(data, be::u32(data, 8)? as usize)? as usize;
+    let header = be::u32(data, be::u32(data, 8)? as usize + index * 8)? as usize;
     let height = be::u16(data, header)? as u32;
     let width = be::u16(data, header + 2)? as u32;
     let format = be::u32(data, header + 4)?;

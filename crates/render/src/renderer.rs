@@ -2653,6 +2653,13 @@ impl Pixels {
     }
 }
 
+/// A framebuffer copy on its way from a renderer to the one made in its place, as RGBA8.
+pub struct CarriedCopy {
+    id: u64,
+    extent: vk::Extent2D,
+    rgba: Vec<u8>,
+}
+
 pub struct Renderer {
     gpu: Gpu,
     alloc: Allocator,
@@ -3467,6 +3474,10 @@ fn env_f32(name: &str, default: f32) -> f32 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
+/// The texture units `draw` reads as data, not as a picture: the lookups of its indirect
+/// stages, and what a stage reads unfiltered at the place such a lookup says (Bully's movies put
+/// every texel of theirs in place so: blended with the ones beside it in memory, which belong
+/// elsewhere in the picture, there are lines all over it). All of them where the depth is one.
 fn data_units(draw: &Draw, blocks: &Blocks, consts: &[u32]) -> u8 {
     if draw.state.depth_from_texture {
         return 0xFF;
@@ -3474,7 +3485,16 @@ fn data_units(draw: &Draw, blocks: &Blocks, consts: &[u32]) -> u8 {
     let at = blocks.bp as usize;
     let Some(bp) = consts.get(at..at + 256) else { return 0 };
     let indirect_stages = ((bp[0] >> 16) & 7).min(4);
-    (0..indirect_stages).fold(0, |units, i| units | 1 << (bp[0x27] >> (6 * i) & 7))
+    let lookups = (0..indirect_stages).fold(0, |units, i| units | 1 << (bp[0x27] >> (6 * i) & 7));
+    let stages = (bp[0] >> 10 & 15) as usize + 1;
+    (0..stages).fold(lookups, |units, s| {
+        let (command, order) = (bp[0x10 + s], bp[0x28 + s / 2] >> (12 * (s & 1)));
+        let moved = command & 3 < indirect_stages && command >> 9 & 3 != 0 || command >> 20 & 1 != 0;
+        let map = (order & 7) as usize;
+        let mode = bp[if map < 4 { 0x80 + map } else { 0xA0 + map - 4 }];
+        let picture = order >> 6 & 1 == 0 || sampler::mag_linear(mode);
+        if moved && !picture { units | 1 << map } else { units }
+    })
 }
 
 /// How often the window is tried again while it cannot be drawn to, and for how long before the
@@ -4614,7 +4634,10 @@ impl Renderer {
 
     /// Records `record` into `cmd`, submits it and waits for it to finish.
     pub(crate) fn one_off(gpu: &Gpu, cmd: vk::CommandBuffer, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
-        let d = &gpu.device;
+        Self::one_off_on(&gpu.device, gpu.queue, cmd, record)
+    }
+
+    fn one_off_on(d: &ash::Device, queue: vk::Queue, cmd: vk::CommandBuffer, record: impl FnOnce(vk::CommandBuffer)) -> Result<()> {
         unsafe {
             d.reset_command_buffer(cmd, vk::CommandBufferResetFlags::empty()).map_err(vk_err("reset command buffer"))?;
             d.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))
@@ -4622,9 +4645,9 @@ impl Renderer {
             record(cmd);
             d.end_command_buffer(cmd).map_err(vk_err("end command buffer"))?;
             let cmd_infos = [vk::CommandBufferSubmitInfo::default().command_buffer(cmd)];
-            d.queue_submit2(gpu.queue, &[vk::SubmitInfo2::default().command_buffer_infos(&cmd_infos)], vk::Fence::null())
+            d.queue_submit2(queue, &[vk::SubmitInfo2::default().command_buffer_infos(&cmd_infos)], vk::Fence::null())
                 .map_err(vk_err("submit setup"))?;
-            d.queue_wait_idle(gpu.queue).map_err(vk_err("wait for setup"))?;
+            d.queue_wait_idle(queue).map_err(vk_err("wait for setup"))?;
         }
         Ok(())
     }
@@ -8789,8 +8812,12 @@ impl Renderer {
     /// leave it) down to the console's size and into the copy-back buffer at `offset`, as
     /// RGBA8 row by row. `false` if there is no such texture. Called outside a render pass.
     fn read_copy(&mut self, cmd: vk::CommandBuffer, read: &CopyRead, offset: usize) -> Result<bool> {
-        let Some((source, hdr)) = self.textures.get(&read.id).map(|image| (image.view, self.is_hdr_copy(image))) else { return Ok(false) };
-        let extent = vk::Extent2D { width: read.width.max(1), height: read.height.max(1) };
+        self.read_copy_at(cmd, read.id, vk::Extent2D { width: read.width.max(1), height: read.height.max(1) }, offset)
+    }
+
+    /// [`Renderer::read_copy`], of the copy `id` at the size `extent`.
+    fn read_copy_at(&mut self, cmd: vk::CommandBuffer, id: u64, extent: vk::Extent2D, offset: usize) -> Result<bool> {
+        let Some((source, hdr)) = self.textures.get(&id).map(|image| (image.view, self.is_hdr_copy(image))) else { return Ok(false) };
         let d = self.gpu.device.clone();
         if !self.read_targets.contains_key(&(extent.width, extent.height)) {
             use vk::ImageUsageFlags as U;
@@ -8835,6 +8862,75 @@ impl Renderer {
         barrier(&d, cmd, target, vk::ImageAspectFlags::COLOR, Self::efb_attachment(), to_src);
         unsafe { d.cmd_copy_image_to_buffer(cmd, target, to_src.0, self.copy_back.buffer, &[region]) };
         Ok(true)
+    }
+
+    /// The framebuffer copies as they are now, at the size they were made, for a renderer made
+    /// again in this one's place (see [`Renderer::give_copies`]): a game makes some of them
+    /// once, as Bully its characters' clothes and skin, and never again. One that cannot be
+    /// read is left out, with a word in the log.
+    pub fn take_copies(&mut self) -> Vec<CarriedCopy> {
+        let mut ids: Vec<u64> = self.copies.iter().copied().collect();
+        ids.sort_unstable();
+        let mut taken = Vec::new();
+        if self.gpu.wait_idle().is_err() {
+            return taken;
+        }
+        for id in ids {
+            let Some(extent) = self.textures.get(&id).map(|image| image.extent) else { continue };
+            match self.take_copy(id, extent) {
+                Ok(rgba) => taken.push(CarriedCopy { id, extent, rgba }),
+                Err(e) => eprintln!("[render] a framebuffer copy of {}x{} is not carried over: {e}", extent.width, extent.height),
+            }
+        }
+        taken
+    }
+
+    fn take_copy(&mut self, id: u64, extent: vk::Extent2D) -> Result<Vec<u8>> {
+        let bytes = extent.width as usize * extent.height as usize * 4;
+        self.gpu.ensure_host_buffer(&mut self.copy_back, bytes as u64, vk::BufferUsageFlags::TRANSFER_DST)?;
+        let (d, queue, cmd) = (self.gpu.device.clone(), self.gpu.queue, self.setup_cmd);
+        let mut read = Ok(false);
+        Self::one_off_on(&d, queue, cmd, |cmd| read = self.read_copy_at(cmd, id, extent, 0))?;
+        read?;
+        Ok(self.copy_back.read(bytes).to_vec())
+    }
+
+    /// Takes up the framebuffer copies of the renderer this one was made in place of.
+    pub fn give_copies(&mut self, copies: Vec<CarriedCopy>) {
+        for copy in copies {
+            if let Err(e) = self.give_copy(&copy) {
+                eprintln!("[render] a framebuffer copy of {}x{} is not carried over: {e}", copy.extent.width, copy.extent.height);
+            }
+        }
+        self.epoch += 1;
+    }
+
+    fn give_copy(&mut self, copy: &CarriedCopy) -> Result<()> {
+        let mut staging = HostBuffer::null();
+        self.gpu.ensure_host_buffer(&mut staging, copy.rgba.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC)?;
+        staging.write(0, &copy.rgba);
+        use vk::ImageUsageFlags as U;
+        // (As a copy's own image: the game may make the same copy again, into it.)
+        let made = self.gpu.create_image(&mut self.alloc, COLOR_FORMAT, copy.extent, 1, U::COLOR_ATTACHMENT | U::SAMPLED | U::TRANSFER_DST, vk::ImageAspectFlags::COLOR);
+        let sent = made.and_then(|image| {
+            let d = self.gpu.device.clone();
+            let region = vk::BufferImageCopy::default()
+                .image_subresource(vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1))
+                .image_extent(vk::Extent3D { width: copy.extent.width, height: copy.extent.height, depth: 1 });
+            let before = (vk::ImageLayout::UNDEFINED, vk::PipelineStageFlags2::NONE, vk::AccessFlags2::NONE);
+            let dst = (vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::PipelineStageFlags2::COPY, vk::AccessFlags2::TRANSFER_WRITE);
+            let done = Self::one_off(&self.gpu, self.setup_cmd, |cmd| {
+                barrier(&d, cmd, image.image, vk::ImageAspectFlags::COLOR, before, dst);
+                unsafe { d.cmd_copy_buffer_to_image(cmd, staging.buffer, image.image, dst.0, &[region]) };
+                barrier(&d, cmd, image.image, vk::ImageAspectFlags::COLOR, dst, Self::shader_read());
+            });
+            // (Kept whatever came of it: the renderer is what frees its images.)
+            self.textures.insert(copy.id, image);
+            self.copies.insert(copy.id);
+            done
+        });
+        self.gpu.destroy_host_buffer(&mut staging);
+        sent
     }
 
     /// Records reading `peeks`, pixels of the picture as it is after the commands so far, into frame
@@ -11860,6 +11956,14 @@ mod tests {
         consts[at] = 2 << 16;
         consts[at + 0x27] = 3 | 5 << 6 | 7 << 12;
         assert_eq!(data_units(&draw, &draw.blocks, &consts), 1 << 3 | 1 << 5);
+        // Three stages: the first two read units 1 and 2 where the first lookup says, unit 2's
+        // texels blended by the game; the third reads unit 4 where its own coordinate says.
+        consts[at] |= 2 << 10;
+        (consts[at + 0x10], consts[at + 0x11]) = (1 << 9, 1 << 9);
+        consts[at + 0x28] = (1 | 1 << 6) | (2 | 1 << 6) << 12;
+        consts[at + 0x29] = 4 | 1 << 6;
+        consts[at + 0x82] = 1 << 4;
+        assert_eq!(data_units(&draw, &draw.blocks, &consts), 1 << 1 | 1 << 3 | 1 << 5);
         // Depth from a texture: the last texel sampled is a depth, whichever unit it is.
         draw.state.depth_from_texture = true;
         assert_eq!(data_units(&draw, &draw.blocks, &consts), 0xFF);

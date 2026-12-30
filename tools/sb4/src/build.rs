@@ -1438,7 +1438,7 @@ fn desktop(root: &Path, no_desktop: bool) {
 
 /// Fetches the kits in `kits` into the checkout's `hd/kits`, each told of as it goes; the names
 /// of those that could not be had.
-fn fetch_kits(root: &Path, kits: &[&sb4_kits::Kit]) -> Vec<String> {
+pub(crate) fn fetch_kits(root: &Path, kits: &[&sb4_kits::Kit]) -> Vec<String> {
     let dir = sb4_hd::kits_dir_in_checkout(root);
     let mut failed = Vec::new();
     for kit in kits {

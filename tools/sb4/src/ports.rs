@@ -7,7 +7,8 @@
 //!   game's program from the copy and builds it (installing Rust, and on Windows Microsoft's C++
 //!   build tools, only with their licences accepted), printing `progress` lines as it goes. Run
 //!   again for the same release and copy, it says `progress 1 Already built`; without `--game` it
-//!   builds again from the files it kept.
+//!   builds again from the files it kept. `--dlss`, `--fsr` and `--xess`, each with its maker's
+//!   licence accepted, fetch that upscaler too.
 //! - `play [options]`: starts the built game on those files, its saves in `<data>/nand`, its
 //!   settings in `<data>` (as `RECOMPLAUNCHER_DATA`), and what it prints in `<data>/logs/game.log`.
 //!
@@ -72,8 +73,9 @@ impl Port {
         self.game_dir(root).join("target").join("release").join(format!("{}{}", self.bin, std::env::consts::EXE_SUFFIX))
     }
 
-    fn stamp(&self, source: &str, game: &str) -> String {
-        format!("{} {}\nsource {source}\nsystem {}-{}\ngame {game}\n", self.name, env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
+    fn stamp(&self, source: &str, game: &str, kits: &[&sb4_kits::Kit]) -> String {
+        let kits: String = kits.iter().map(|kit| format!("kit {}\n", kit.id)).collect();
+        format!("{} {}\nsource {source}\nsystem {}-{}\ngame {game}\n{kits}", self.name, env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
     }
 }
 
@@ -187,7 +189,8 @@ fn prepare_in(port: &Port, args: &Args) -> Result<ExitCode, String> {
     };
 
     let stamp_file = data.join(STAMP);
-    let stamp = port.stamp(&setup::source_id().unwrap_or_default(), &id);
+    let kits = recomplauncher::accepted_kits(args);
+    let stamp = port.stamp(&setup::source_id().unwrap_or_default(), &id, &kits);
     let same_copy = game.is_none() || game_id(&extracted).is_ok_and(|have| have == id);
     if same_copy && std::fs::read_to_string(&stamp_file).is_ok_and(|text| text == stamp) && port.program(&root).is_file() {
         recomplauncher::progress(1.0, "Already built");
@@ -227,6 +230,28 @@ fn prepare_in(port: &Port, args: &Args) -> Result<ExitCode, String> {
     if !port.program(&root).is_file() {
         return Err(format!("the build ended, but the game's program is not in {}: set up again", port.program(&root).display()));
     }
+    // The game reads PlayStation and Switch pads' motion through SDL 3 beside it (on Linux its
+    // window too, where the system has none). A download that fails leaves the game built.
+    recomplauncher::progress(0.98, "Getting SDL 3, for gamepads with motion sensors");
+    if let Some(dir) = port.program(&root).parent()
+        && let Err(e) = crate::sdl::place(&root.join("sdl"), &[dir.to_path_buf()])
+    {
+        println!("note: {e}; without SDL 3 beside the game, PlayStation and Switch pads are read without their motion, touchpad and vibration");
+    }
+    // The upscalers chosen, from their makers' own pages. One that could not be had leaves the game
+    // built, and is tried again the next time: the stamp says only those that are there.
+    let mut have = kits.clone();
+    if !kits.is_empty() {
+        recomplauncher::progress(0.985, "Getting the upscalers you chose");
+        // (Beside the game's program, where it looks for them: see `kits_dir` in the host.)
+        let program = port.program(&root);
+        let failed = build::fetch_kits(program.parent().unwrap_or(&root), &kits);
+        for id in &failed {
+            println!("note: {id} could not be downloaded: the game is built without it, and setting up again tries once more");
+        }
+        have.retain(|kit| !failed.iter().any(|id| id == kit.id));
+    }
+    let stamp = port.stamp(&setup::source_id().unwrap_or_default(), &id, &have);
     std::fs::write(&stamp_file, stamp).map_err(|e| format!("{} could not be written: {e}", stamp_file.display()))?;
     recomplauncher::progress(1.0, "Ready to play");
     Ok(ExitCode::SUCCESS)
@@ -339,9 +364,11 @@ mod tests {
     #[test]
     fn a_stamp_changes_with_the_release_and_the_copy() {
         let port = by_id("kirby").unwrap();
-        assert_eq!(port.stamp("a", "SUKE01"), port.stamp("a", "SUKE01"));
-        assert_ne!(port.stamp("a", "SUKE01"), port.stamp("b", "SUKE01"));
-        assert_ne!(port.stamp("a", "SUKE01"), port.stamp("a", "SUKP01"));
+        assert_eq!(port.stamp("a", "SUKE01", &[]), port.stamp("a", "SUKE01", &[]));
+        assert_ne!(port.stamp("a", "SUKE01", &[]), port.stamp("b", "SUKE01", &[]));
+        assert_ne!(port.stamp("a", "SUKE01", &[]), port.stamp("a", "SUKP01", &[]));
+        let kit = sb4_kits::find("xess").unwrap();
+        assert_ne!(port.stamp("a", "SUKE01", &[]), port.stamp("a", "SUKE01", &[kit]), "an upscaler chosen later is fetched");
     }
 
     #[test]

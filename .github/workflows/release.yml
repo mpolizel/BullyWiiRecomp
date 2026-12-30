@@ -103,6 +103,12 @@ jobs:
           NOTES: |
             **Bully: Scholarship Edition** (Wii) for PC. This is still a **release candidate (RC)**: you may run into bugs. Please report any problem in [Issues](https://github.com/mpolizel/BullyWiiRecomp/issues), with what happened, where in the game, your graphics card and the log (how to find it is in the README).
 
+            New in this version:
+
+            - Fixed a cause of sound breaking up.
+            - The motion sensors of PlayStation and Switch gamepads are read.
+            - The upscalers of NVIDIA (DLSS), AMD (FSR) and Intel (XeSS) can be chosen when setting up on Windows, each fetched from its maker once you accept its licence; F2 turns them on.
+
             Nothing of the game comes with it: it is built on your PC from your own copy (RB7E54), about 15 minutes the first time. How to play it is in the README.
 
             - Windows 10 or newer, 64-bit, with a graphics card that has Vulkan 1.3.

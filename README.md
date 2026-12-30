@@ -45,6 +45,10 @@ BullyWiiRecomp play --out=<folder>
 Your copy can be an RVZ or WIA image made with Dolphin, an ISO, WBFS or CISO image (these need the
 Wii's common key: `--common-key=<file>`), or a folder Dolphin extracted it to.
 
+On Windows, `prepare` also fetches the upscalers you ask for, from their makers, when you accept
+their licences: `--dlss --accept-nvidia-license`, `--fsr --accept-amd-license`,
+`--xess --accept-intel-license`. Turn one on in the settings (F2).
+
 ## Controls
 
 Keyboard and mouse, any gamepad (as a Wii Remote and Nunchuk; one with motion sensors tilts and

@@ -3,7 +3,7 @@
 //! Devices that are not modelled yet fall through to a plain byte store, and the first access to
 //! each such register is logged, which is how the next missing piece shows up.
 
-use crate::dsp::Dsp;
+use crate::dsp::{ANSWER_TIME, Dsp};
 use crate::exi::Exi;
 use sb4_gx::{CommandStream, Marker};
 use crate::ipc::Ipc;
@@ -437,11 +437,16 @@ impl Machine {
         self.irq.set(cause::VI, vi.interrupt_line());
     }
 
-    /// Called by the timer thread when the audio DMA has played out a buffer.
+    /// Called by the timer thread when the audio DMA has played out a buffer (at `due`), and
+    /// again while the game is waited for to say the next one (see [`Dsp::wait_for_game`]).
     pub(crate) fn audio_frame(&self, due: u64) {
         let mut dsp = self.bus.dsp.lock().unwrap();
         if dsp.audio_dma_enabled {
-            self.start_audio_buffer(&mut dsp, due);
+            let due = dsp.waiting().unwrap_or(due);
+            match dsp.wait_for_game(due, clock::now()) {
+                Some(until) => self.timers.schedule(Event::AudioFrame, until),
+                None => self.start_audio_buffer(&mut dsp, due),
+            }
         }
     }
 
@@ -456,7 +461,10 @@ impl Machine {
         let period = frames.max(8) as u64 * 1_000_000_000 / rate as u64;
         let next = at + period;
         let now = clock::now();
-        self.timers.schedule(Event::AudioFrame, if next > now { next } else { now + period });
+        // A buffer that started late does not put off the ones after it: they catch up, so that
+        // the sound output is given as much as it plays. Only after a long halt is the time
+        // between let go.
+        self.timers.schedule(Event::AudioFrame, if next + 2 * ANSWER_TIME > now { next } else { now + period });
         if let Some(sink) = self.bus.audio_sink.lock().unwrap().as_mut() {
             // Big-endian stereo samples, right channel first.
             // (Silence for a buffer the game did not queue: see `Dsp::start_audio_buffer`.)
@@ -493,6 +501,14 @@ impl Machine {
                 self.start_audio_buffer(&mut dsp, clock::now());
             } else {
                 self.timers.cancel(Event::AudioFrame);
+            }
+        } else if let Some(due) = dsp.waiting() {
+            // The game says the buffer that was waited for: its length comes last. (Where only
+            // the address is new, a moment later: its second half may still be to come.)
+            match offset & !1 {
+                0x34 | 0x36 if size == 4 || offset & !1 == 0x36 => self.start_audio_buffer(&mut dsp, due),
+                0x30 | 0x32 => self.timers.schedule(Event::AudioFrame, clock::now() + 100_000),
+                _ => {}
             }
         }
         self.irq.set(cause::DSP, dsp.interrupt_line());

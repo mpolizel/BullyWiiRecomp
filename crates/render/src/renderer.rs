@@ -676,6 +676,49 @@ fn fills_picture(frame: &Frame, draw: &Draw, source: Rect) -> bool {
     s.depth & 1 != 0 && s.depth >> 1 & 7 == 7 && s.depth >> 4 & 1 != 0 && covers_picture(frame, draw, source)
 }
 
+/// Whether a framebuffer copy last made in picture `made` is a texture the game painted and keeps,
+/// not a picture of the screen, which is made anew all the time: Bully puts its hero's clothes
+/// together so, once, and path traced, his jacket was given reflections as water is.
+fn painted_once(made: Option<u64>, now: u64) -> bool {
+    made.is_some_and(|made| now.saturating_sub(made) > 30)
+}
+
+/// Which of `frame`'s commands draw a small texture the game makes each time in a piece of the
+/// framebuffer (a light's gradient, a reflection): beside the part of it that is `shown` on the
+/// screen, or copied out and cleared away before the picture is drawn. Nothing of them is in the
+/// picture itself, and an upscaler's jitter is not for them: New Super Mario Bros. Wii paints the
+/// light of its hills so, 32 pixels across, and shifted from picture to picture it lit a whole
+/// hill brighter and darker.
+fn texture_draws(frame: &Frame, shown: Option<Rect>) -> Vec<bool> {
+    let mut made = vec![false; frame.commands.len()];
+    // Back to front: the pieces copied out and cleared after this.
+    let mut cleared: Vec<Rect> = Vec::new();
+    for (i, command) in frame.commands.iter().enumerate().rev() {
+        match command {
+            Command::Present { .. } => cleared.clear(),
+            Command::Clear(clear) if clear.clear_color && !cleared.contains(&clear.rect) => {
+                let small = clear.rect.width * clear.rect.height * 2 < 640 * 456;
+                let copied = i.checked_sub(1).and_then(|at| frame.commands.get(at));
+                if small && matches!(copied, Some(Command::CopyToTexture(copy)) if copy.source == clear.rect) {
+                    cleared.push(clear.rect);
+                }
+            }
+            Command::Draw(draw) => {
+                let [x, y, w, h] = draw.state.viewport.map(f32::from_bits);
+                let cut = draw.state.scissor;
+                let left = x.min(x + w).max(cut.x as f32);
+                let right = x.max(x + w).min((cut.x + cut.width) as f32);
+                let top = y.min(y + h).max(cut.y as f32);
+                let bottom = y.max(y + h).min((cut.y + cut.height) as f32);
+                let beside = shown.is_some_and(|r| left >= (r.x + r.width) as f32 || top >= (r.y + r.height) as f32 || right <= r.x as f32 || bottom <= r.y as f32);
+                made[i] = beside || cleared.iter().any(|r| left >= r.x as f32 && top >= r.y as f32 && right <= (r.x + r.width) as f32 && bottom <= (r.y + r.height) as f32);
+            }
+            _ => {}
+        }
+    }
+    made
+}
+
 /// Whether a draw's triangles cover all of the picture `source`: its viewport and scissor are
 /// over the picture, and its triangles over the viewport. (What it writes there, and whether its
 /// alpha test leaves holes, is the caller's to ask; and which way its triangles face, where it
@@ -2723,6 +2766,16 @@ pub struct Renderer {
     /// the window).
     motion_on: bool,
     motion_before: Option<Vec<Blocks>>,
+    /// The game's last drawing showed no picture: the next goes on with the same one (a game that
+    /// waits for the graphics chip half way hands its picture over in parts), whose motion
+    /// vectors, camera and history are then kept. And whether something of the world was drawn,
+    /// with depth, since that was last saved.
+    unfinished: bool,
+    unfinished_world: bool,
+    /// The draw being made is of a texture, not of the picture: see [`texture_draws`].
+    texture_now: bool,
+    /// The part of the framebuffer the game last put on the screen.
+    shown_part: Option<Rect>,
     /// The list a frame drawn was done with, kept to be handed back for the next one.
     motion_spare: Vec<Blocks>,
     /// For the frame log: the area of the render target's colour and depth last resolved, while
@@ -2864,6 +2917,9 @@ pub struct Renderer {
     samplers: FastMap<(u32, bool, HdShown, bool, u32), vk::Sampler>,
     /// The textures that are framebuffer copies (until a texture of the game's takes the id).
     copies: FastSet<u64>,
+    /// The picture each was last made in, and the one being drawn (see [`painted_once`]).
+    copied_in: FastMap<u64, u64>,
+    picture_now: u64,
     textures: FastMap<u64, Image>,
     /// Textures with mip levels painted to change with distance, and in which channels.
     painted_mips: FastMap<u64, PaintedMips>,
@@ -3754,6 +3810,19 @@ fn motion_mode(blend: u32, perspective: bool, of_picture: bool) -> u32 {
     }
 }
 
+/// What a flat draw of [`motion_mode`] `mode` writes of motion in a picture with nothing in
+/// perspective: one held against depth is not the interface but a piece of a flat world (all of a
+/// level of New Super Mario Bros. Wii), with a movement of its own as the view goes along it: 1
+/// where it is solid, 6 where its alpha cuts it out. (Taken for the interface, the ground and the
+/// blocks were given no history, and trembled with the upscalers' jitter.)
+fn flat_world(mode: u32, depth: u32) -> u32 {
+    match mode {
+        2 if depth & 1 != 0 => 1,
+        3 if depth & 1 != 0 => 6,
+        _ => mode,
+    }
+}
+
 /// Whether a blend mode mixes the colour in by the source's alpha, or adds it by that (the blends
 /// of what [`cuts_softly`] cuts).
 fn mixes_or_adds_by_alpha(b: u32) -> bool {
@@ -4338,6 +4407,10 @@ impl Renderer {
             motion: None,
             motion_on: false,
             motion_before: None,
+            unfinished: false,
+            unfinished_world: false,
+            texture_now: false,
+            shown_part: None,
             motion_spare: Vec::new(),
             resolved_since: [None; 2],
             motion_reset: true,
@@ -4409,6 +4482,8 @@ impl Renderer {
             copy,
             samplers: FastMap::default(),
             copies: FastSet::default(),
+            copied_in: FastMap::default(),
+            picture_now: 0,
             textures: FastMap::default(),
             painted_mips: FastMap::default(),
             painted_levels: FastMap::default(),
@@ -6859,6 +6934,7 @@ impl Renderer {
                 self.hd_pending.remove(id);
                 self.unshow_hd(*id);
                 self.copies.remove(id);
+                self.copied_in.remove(id);
                 self.painted_mips.remove(id);
                 self.painted_levels.remove(id);
                 self.texture_keys.remove(id);
@@ -6874,14 +6950,28 @@ impl Renderer {
             }
         }
         self.copied_in_pass.clear();
+        if game {
+            self.picture_now = frame.picture;
+            for command in &frame.commands {
+                if let Command::CopyToTexture(copy) = command {
+                    self.copied_in.insert(copy.id, frame.picture);
+                }
+            }
+        }
 
         // With an upscaler: motion vectors beside the render target, made at its size.
         self.motion_on = game && self.motion_wanted();
+        let shows_picture = frame.commands.iter().any(|c| matches!(c, Command::Present { .. }));
+        let mut goes_on = game && self.unfinished;
+        if game {
+            self.unfinished = !shows_picture && (goes_on || !frame.commands.is_empty());
+        }
         let efb_extent = self.efb_extent();
         if self.motion_on && self.motion.as_ref().is_none_or(|m| m.motion.extent != efb_extent) {
             self.epoch += 1;
             match MotionTargets::new(&self.gpu, &mut self.alloc, efb_extent) {
                 Ok(made) => {
+                    goes_on = false;
                     if let Some(old) = self.motion.replace(made) {
                         self.frames[f].garbage.extend([old.motion, old.reactive]);
                     }
@@ -6894,8 +6984,9 @@ impl Renderer {
         }
         let motion_before = if self.motion_on || self.tracing_wanted() { self.motion_before.take() } else { None };
         // A picture shown with no word of the one before: the upscaler forgets. (A frame drawn
-        // only for its copies is not shown, and moves nothing on.)
-        if self.motion_on && motion_before.is_none() && show {
+        // only for its copies is not shown, and moves nothing on; nor does a part of a picture
+        // with nothing drawn in it, which the window says nothing of.)
+        if self.motion_on && motion_before.is_none() && show && shows_picture {
             self.motion_reset = true;
         }
         let one_of_many = game && show && std::mem::take(&mut self.between_allowed);
@@ -7060,7 +7151,7 @@ impl Renderer {
         // recorded apart, once, and handed over again for those that are drawn alike. (The frame's
         // first drawing has its textures to bring and the game's questions to answer. Nor is one
         // kept while the scene is path traced: each picture's light is traced where its camera is.)
-        let key = (one_of_many && !first_time && frame.number != 0 && !marks_after && !self.tracing_wanted() && keeps_scenes(self.settings.dump.is_some()))
+        let key = (one_of_many && !goes_on && !first_time && frame.number != 0 && !marks_after && !self.tracing_wanted() && keeps_scenes(self.settings.dump.is_some()))
             .then(|| SceneKey {
             frame: frame.number,
             blocks: blocks.map_or((0, 0), |b| (b.as_ptr() as usize, b.len())),
@@ -7222,8 +7313,8 @@ impl Renderer {
                 ],
             );
         }
-        // The motion vectors are cleared as the frame's drawing begins.
-        if !again && self.motion_on && let Some(motion) = &self.motion {
+        // The motion vectors are cleared as the picture's drawing begins.
+        if !again && !goes_on && self.motion_on && let Some(motion) = &self.motion {
             // What was there is not kept: the earlier frame's copies out are done with it first,
             // and its writes, which the layout's change would otherwise race (the validation
             // layer's synchronisation check found it).
@@ -7232,8 +7323,11 @@ impl Renderer {
             let color = vk::ImageAspectFlags::COLOR;
             barriers(&d, cmd, &[(motion.motion.image, color, from, Self::efb_attachment()), (motion.reactive.image, color, from, Self::efb_attachment())]);
         }
-        (self.camera, self.camera_at) = (None, None);
-        self.depth_saved = false;
+        self.camera_at = None;
+        if !goes_on {
+            self.camera = None;
+            self.depth_saved = false;
+        }
         self.camera_words = None;
         self.resolved_since = [None; 2];
         // HDR: the interface's coverage (`hud`, worked out above).
@@ -7281,13 +7375,17 @@ impl Renderer {
                 log.now.draws += draws;
             }
         } else {
-            self.begin_efb(cmd, true);
+            self.begin_efb(cmd, !goes_on);
         }
         let mut bound = Bound::default();
+        if game && let Some(Command::Present { source, .. }) = first_shown.map(|i| &frame.commands[i]) {
+            self.shown_part = Some(*source);
+        }
+        let textures_drawn = if self.motion_on { texture_draws(frame, self.shown_part) } else { Vec::new() };
         let mut presented = false;
         let mut copied_out = false;
         // Whether something of the world was drawn, with depth, since the depth was last saved.
-        let mut world_drawn = false;
+        let mut world_drawn = goes_on && self.unfinished_world;
         // `SB4_TEX_LOG`: a command that took long is a step of its own in the slow frame's line.
         let mut step: Option<(Instant, &'static str)> = None;
         let steps = tex_log();
@@ -7384,8 +7482,10 @@ impl Renderer {
                     let (blend, depth) = (draw.state.blend, draw.state.depth);
                     world_drawn |= blend >> 3 & 1 != 0 && depth & 1 != 0 && depth >> 4 & 1 != 0;
                     let draw_blocks = Blocks { wide: crate::widened_by(self.settings.aspect).map_or(0, |k| k.to_bits() & !1), ..draw_blocks };
-                    self.draw(cmd, f, draw, draw_blocks, before, (&frame.consts, blended), &mut bound, traced.get(i).copied().unwrap_or(Traced::No))?;
-                    self.hud_now = 0;
+                    self.texture_now = textures_drawn.get(i) == Some(&true);
+                    let drawn = self.draw(cmd, f, draw, draw_blocks, before, (&frame.consts, blended), &mut bound, traced.get(i).copied().unwrap_or(Traced::No));
+                    (self.hud_now, self.texture_now) = (0, false);
+                    drawn?;
                 }
                 Command::Clear(clear) => {
                     self.resolved_since = [None; 2];
@@ -7767,6 +7867,9 @@ impl Renderer {
             // (A picture that is not shown after all: nothing is kept.)
             unsafe { d.end_command_buffer(cmd).map_err(vk_err("end the scene's command buffer"))? };
             cmd = whole;
+        }
+        if game {
+            self.unfinished_world = world_drawn;
         }
         if let Some(mut done) = motion_before {
             done.clear();
@@ -9900,7 +10003,12 @@ impl Renderer {
         let player = player_shadow(&frame.commands, consts, &shadows);
         let player_air = player.as_ref().map_or(0, |(air, _)| *air);
         // (The cut is by a copy of the framebuffer.)
-        let shows_copy = |draw: &Draw| draw.textures.iter().any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)));
+        // (Not one the game painted once and keeps: that is a texture like any other.)
+        let shows_copy = |draw: &Draw| {
+            draw.textures
+                .iter()
+                .any(|t| t.id != 0 && (t.id & COPY_ID != 0 || self.copies.contains(&t.id)) && !painted_once(self.copied_in.get(&t.id).copied(), self.picture_now))
+        };
         let cut = cut.filter(|&(i, _)| matches!(&frame.commands[i], Command::Draw(draw) if shows_copy(draw)));
         for (i, command) in frame.commands.iter().enumerate() {
             let Command::Draw(draw) = command else { continue };
@@ -10658,7 +10766,12 @@ impl Renderer {
         // What it writes of motion, with an upscaler.
         let of_picture = draw.textures.iter().any(|t| t.id & COPY_ID != 0);
         let word = if self.gpu.logic_op { s.blend } else { without_logic_op(s.blend) };
-        let motion_mode = if self.motion_on { motion_mode(word, perspective, of_picture) } else { 0 };
+        let motion_mode = match motion_mode(word, perspective, of_picture) {
+            _ if !self.motion_on || self.texture_now => 0,
+            // (Of a flat world: no surface in perspective before it in the picture.)
+            mode if !perspective && self.camera.is_none() => flat_world(mode, s.depth),
+            mode => mode,
+        };
         // (The console's own picture keeps the console's edges: only with the smoothing or an
         // upscaler that the player has chosen.)
         let smooths = self.samples != vk::SampleCountFlags::TYPE_1 || self.motion_on;
@@ -10883,7 +10996,7 @@ impl Renderer {
         // traced is taken from.)
         let (motion, motion_pass) = if let Some(before) = before.filter(|_| self.motion_on || self.light_before) {
             let mode = motion_mode;
-            if mode == 1 && s.depth & 1 != 0 && s.depth >> 4 & 1 != 0 {
+            if mode == 1 && perspective && s.depth & 1 != 0 && s.depth >> 4 & 1 != 0 {
                 // The camera the kits are told of: the scene's last solid surface's (worked out
                 // again only when its projection is not the one last worked out).
                 if let (Some(p2), Some(p4), Some(p5)) = (xf(0x22), xf(0x24), xf(0x25))
@@ -10897,7 +11010,7 @@ impl Renderer {
             }
             // A flat draw of a copy of the picture (a glow, a blur) is not shifted again: the copy
             // was taken from the shifted picture, and what it shows stays where it was.
-            let jitter = self.jitter_at + if of_picture && !perspective { 2 } else { 0 };
+            let jitter = self.jitter_at + if self.texture_now || of_picture && !perspective { 2 } else { 0 };
             let motion_words = |mode: u32| Blocks {
                 motion: 1 | mode << 1 | (before.motion & 1) << 4 | u32::from(self.light_before) << 5,
                 prev_matrices: before.matrices,
@@ -10913,7 +11026,8 @@ impl Renderer {
             // (Only where motion is written: the words are given for the light alone too, with
             // no upscaler, and the render pass has no pictures of motion then.)
             let pass = match mode {
-                3 if !s.depth_from_texture => Some(motion_words(3)),
+                _ if self.texture_now => None,
+                3 | 6 if !s.depth_from_texture => Some(motion_words(mode)),
                 0 if soft && self.motion_on => Some(motion_words(4)),
                 0 if self.motion_on && particle(s, word, perspective, of_picture, before.motion) => Some(motion_words(5)),
                 _ => None,
@@ -11435,6 +11549,8 @@ mod tests {
         assert_eq!([WRITES, OVER, ADDED].map(|b| motion_mode(b, false, true)), [0, 0, 0]);
         // What writes depth alone writes no motion.
         assert_eq!(motion_mode(0, true, false), 0);
+        // In a flat world: what is held against depth moves on its own, the interface does not.
+        assert_eq!([(2, 0x17), (3, 0x7), (3, 0xE), (2, 0xE), (0, 0x7)].map(|(mode, depth)| flat_world(mode, depth)), [1, 6, 3, 2, 0]);
     }
 
     #[test]
@@ -12366,6 +12482,57 @@ mod tests {
         assert_eq!(at(&[P, E, F, I, S]), None);
         // Depth written and not used goes on being the picture's.
         assert_eq!(at(&[P, F, Z, I, S]), Some(Split { start: 1, first: 3, shown: 4, deep: false }));
+    }
+
+    /// What is drawn beside the picture, or copied out and cleared before it, is a texture's.
+    #[test]
+    fn a_texture_painted_in_the_framebuffer_is_not_the_picture() {
+        use sb4_gx::frame::Clear;
+        let rect = |x, y, width, height| Rect { x, y, width, height };
+        let draw = |r: Rect| {
+            let viewport = [r.x, r.y, r.width, r.height].map(|v| (v as f32).to_bits());
+            Command::Draw(Draw {
+                source: 0,
+                topology: Topology::Triangles,
+                first_index: 0,
+                index_count: 3,
+                blocks: Blocks::default(),
+                state: RenderState { viewport, scissor: r, ..Default::default() },
+                textures: Default::default(),
+                geometry: 0,
+                six_bits: false,
+            })
+        };
+        let copy = |source: Rect| {
+            Command::CopyToTexture(TextureCopy {
+                id: COPY_ID | 1,
+                source,
+                format: copy_format::RGBA8,
+                half: false,
+                intensity: false,
+                depth: false,
+                alpha: true,
+                width: 32,
+                height: 32,
+                filter: CopyFilter::NONE,
+                detail: CopyDetail::Internal,
+            })
+        };
+        let clear = |rect| Command::Clear(Clear { rect, color: [0; 4], clear_color: true, clear_alpha: true, depth: None });
+        let (picture, corner, below) = (rect(0, 0, 640, 456), rect(0, 0, 64, 64), rect(0, 456, 640, 72));
+        let mut frame = Frame::default();
+        frame.commands = vec![draw(corner), copy(corner), clear(corner), draw(corner), draw(below), draw(picture), copy(picture), clear(picture), draw(picture)];
+        let of_textures = |shown| texture_draws(&frame, shown).iter().enumerate().filter(|(_, t)| **t).map(|(i, _)| i).collect::<Vec<_>>();
+        // (A copy of the whole picture is a picture: it is shifted as the rest is.)
+        assert_eq!(of_textures(Some(picture)), [0, 4]);
+        // (Before anything was shown, only what is cleared away again is known to be one.)
+        assert_eq!(of_textures(None), [0]);
+    }
+
+    #[test]
+    fn a_copy_kept_for_long_is_a_texture_of_the_games() {
+        assert!(!painted_once(None, 100) && !painted_once(Some(99), 100) && !painted_once(Some(100), 100));
+        assert!(painted_once(Some(10), 100));
     }
 
     #[test]

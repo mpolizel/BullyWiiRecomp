@@ -55,6 +55,16 @@ struct Upload {
     length: u32,
 }
 
+/// How long the audio DMA waits for a game that has not said its next buffer when that one is
+/// due, in nanoseconds of guest time. Less than the sound output keeps in hand beyond a block (see
+/// `Queue::target` in `sb4_audio`), so that the wait itself is not heard.
+///
+/// A game that mixes 3 ms at a time (the SDK's AX) has 3 ms to answer. A console answers an
+/// interrupt within microseconds; here the game can be in the middle of one graphics command
+/// that takes a millisecond or two (a large texture that changes with every frame, as New Super
+/// Mario Bros. Wii's scenery does), and a silence was heard there, once a frame.
+pub const ANSWER_TIME: u64 = 12_000_000;
+
 /// The buffer the audio DMA is playing.
 #[derive(Clone, Copy)]
 struct AudioBuffer {
@@ -82,6 +92,8 @@ pub struct Dsp {
     /// The game has set the audio DMA up (written its address or length) since a buffer last
     /// started; and how many buffers in a row have started without, each one played before.
     queued: bool,
+    /// When the buffer the game is waited for was due (see [`Dsp::wait_for_game`]).
+    waiting: Option<u64>,
     missed: u32,
     /// What the program makes of the back buffers (see [`Surround`]), and with
     /// [`Surround::Rear`], its back channels waiting for the audio interface.
@@ -106,6 +118,7 @@ impl Dsp {
             audio_buffer: None,
             logged_dma: (0, 0),
             queued: false,
+            waiting: None,
             missed: 0,
             surround: Surround::Off,
             rear: RearMatch::default(),
@@ -251,6 +264,24 @@ impl Dsp {
         }
     }
 
+    /// The next buffer is due (`due`, in guest time) at `now`: whether to wait for the game to
+    /// say it, and until when. Not for one that is held up for longer: once a buffer of silence
+    /// was played, the ones after it are too, each when it is due, until the game goes on.
+    pub fn wait_for_game(&mut self, due: u64, now: u64) -> Option<u64> {
+        let until = due + ANSWER_TIME;
+        if self.queued || self.missed > 0 || now >= until {
+            self.waiting = None;
+            return None;
+        }
+        self.waiting = Some(due);
+        Some(until)
+    }
+
+    /// The buffer the audio DMA waits for the game to say, by the time it was due.
+    pub fn waiting(&self) -> Option<u64> {
+        self.waiting
+    }
+
     /// The audio DMA moves on to the buffer in its start-address and length registers (at the
     /// guest time `started`, playing at `rate` samples a second) and raises its interrupt so
     /// the game can queue the next one. Returns the buffer's address and length in 32-byte
@@ -266,6 +297,7 @@ impl Dsp {
             log_at!(1, "[dsp] audio DMA: buffers of {} samples at {rate} Hz", blocks * 8);
         }
         self.audio_buffer = Some(AudioBuffer { started, blocks, rate });
+        self.waiting = None;
         self.control |= CSR_AID_INT;
         let queued = std::mem::replace(&mut self.queued, false);
         if !queued {
@@ -354,6 +386,7 @@ impl Dsp {
                         self.audio_dma_enabled = enabled;
                         if !enabled {
                             self.audio_buffer = None;
+                            self.waiting = None;
                         }
                         return changed;
                     }
@@ -494,6 +527,32 @@ mod tests {
         assert_eq!(dsp.read16(0x3A), 0);
         assert!(dsp.write16(0x36, 70, mem), "disabling is reported");
         assert_eq!(dsp.read16(0x3A), 0);
+    }
+
+    #[test]
+    fn a_game_a_little_late_is_waited_for_and_one_held_up_is_not() {
+        let mem = Mem::new();
+        let mut dsp = Dsp::new();
+        dsp.write16(0x36, 0x8000 | 12, mem);
+        assert_eq!(dsp.wait_for_game(1_000, 1_000), None, "the first is queued");
+        dsp.start_audio_buffer(1_000, 32_000);
+        // Late: waited for until the time is up, and played as soon as the game says it.
+        assert_eq!(dsp.wait_for_game(5_000, 6_000), Some(5_000 + ANSWER_TIME));
+        assert_eq!(dsp.waiting(), Some(5_000));
+        dsp.write16(0x36, 0x8000 | 12, mem);
+        assert_eq!(dsp.wait_for_game(5_000, 7_000), None);
+        assert!(dsp.start_audio_buffer(5_000, 32_000).2);
+        assert_eq!(dsp.waiting(), None);
+        // Held up: a silence, and the next ones without waiting, until the game goes on.
+        assert_eq!(dsp.wait_for_game(9_000, 9_000 + ANSWER_TIME), None);
+        assert!(!dsp.start_audio_buffer(9_000, 32_000).2);
+        assert_eq!(dsp.wait_for_game(9_500, 9_500), None);
+        dsp.write16(0x36, 0x8000 | 12, mem);
+        assert!(dsp.start_audio_buffer(9_500, 32_000).2);
+        assert!(dsp.wait_for_game(9_900, 9_900).is_some());
+        // The DMA turned off waits for nothing.
+        dsp.write16(0x36, 12, mem);
+        assert_eq!(dsp.waiting(), None);
     }
 
     #[test]

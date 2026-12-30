@@ -16,16 +16,26 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OWNER = "mpolizel"
 
-# id: (repository and program name, title, disc IDs, what is known to work)
+# id: (repository and program name, title, disc IDs, known issues, if any)
 PORTS = {
-    "smg1": ("SMGWiiRecomp", "Super Mario Galaxy", ["RMGE01"], "Goes from the title screen and the file select through the prologue movie; the galaxies are still being tested."),
-    "nsmbw": ("NSMBWWiiRecomp", "New Super Mario Bros. Wii", ["SMNE01"], "Plays from the title screen into World 1-1."),
-    "mkwii": ("MKWWiiRecomp", "Mario Kart Wii", ["RMCE01"], "Reaches the menus and drives (2 drives, the stick steers); the GameCube controller is not done yet."),
-    "rayman": ("ROWiiRecomp", "Rayman Origins", ["SOJE41"], "Goes from the title screen through the file menu and the opening movie into the first level."),
-    "bully": ("BullyWiiRecomp", "Bully: Scholarship Edition", ["RB7E54"], "Plays through the opening, the tutorial and the first fight, with a gamepad's buttons laid out for it and shown in the game's English instructions; the rest is still being tested."),
-    "dkcr": ("DKCRWiiRecomp", "Donkey Kong Country Returns", ["SF8E01"], "Plays from the title screen into World 1, with a crash now and then that is being looked into."),
-    "epicmickey": ("DEMWiiRecomp", "Disney Epic Mickey", ["SEME4Q"], "Plays from the title screen into its first level, the Mad Doctor's lab."),
-    "kirby": ("KRtDWiiRecomp", "Kirby's Return to Dreamland", ["SUKE01"], "Plays from the title screen into the first stage of Cookie Country."),
+    "smg1": ("SMGWiiRecomp", "Super Mario Galaxy", ["RMGE01"], "Brief picture glitches were seen with HDR and an ultrawide picture on."),
+    "nsmbw": ("NSMBWWiiRecomp", "New Super Mario Bros. Wii", ["SMNE01"], ""),
+    "mkwii": ("MKWWiiRecomp", "Mario Kart Wii", ["RMCE01"], "The GameCube controller does not work yet."),
+    "rayman": ("ROWiiRecomp", "Rayman Origins", ["SOJE41"], ""),
+    "bully": ("BullyWiiRecomp", "Bully: Scholarship Edition", ["RB7E54"], ""),
+    "dkcr": ("DKCRWiiRecomp", "Donkey Kong Country Returns", ["SF8E01"], "The game crashes now and then."),
+    "epicmickey": ("DEMWiiRecomp", "Disney Epic Mickey", ["SEME4Q"], ""),
+    "kirby": ("KRtDWiiRecomp", "Kirby's Return to Dreamland", ["SUKE01"], ""),
+}
+
+# What the coming release brings to those who have the last one (none: its first release).
+UPSCALERS = "The upscalers of NVIDIA (DLSS), AMD (FSR) and Intel (XeSS) can be chosen when setting up on Windows, each fetched from its maker once you accept its licence; F2 turns them on."
+SOUND = "Fixed a cause of sound breaking up."
+MOTION = "The motion sensors of PlayStation and Switch gamepads are read."
+NEWS = {
+    "smg1": [SOUND, MOTION, UPSCALERS],
+    "bully": [SOUND, MOTION, UPSCALERS],
+    "nsmbw": [UPSCALERS],
 }
 
 # Engine files that are another release's, not a game's.
@@ -36,6 +46,8 @@ BADGE = (
     'srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" '
     'src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>'
 )
+
+COFFEE = "https://buymeacoffee.com/mpolizel"
 
 
 def manifest(gid):
@@ -89,6 +101,31 @@ def manifest(gid):
                     "args": ["--accept-microsoft-license"],
                     "license": {"name": "Microsoft Software License Terms", "url": "https://visualstudio.microsoft.com/license-terms/"},
                 },
+                {
+                    "id": "dlss",
+                    "label": "NVIDIA DLSS",
+                    "note": "DLSS upscaling, Ray Reconstruction and frame generation, from NVIDIA's GitHub (276 MB). While DLSS is on in the game, NVIDIA's driver updater runs at each start and contacts NVIDIA.",
+                    "os": ["windows"],
+                    "gpu": "nvidia",
+                    "args": ["--dlss", "--accept-nvidia-license"],
+                    "license": {"name": "NVIDIA RTX SDKs license", "url": "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt"},
+                },
+                {
+                    "id": "fsr",
+                    "label": "AMD FSR (AMD's own library)",
+                    "note": "AMD's own FSR 3.1 upscaler and FSR 3 frame generation, from AMD's GitHub (73 MB). They work on any graphics card. Without it, FSR upscaling is still there: the game carries its own.",
+                    "os": ["windows"],
+                    "args": ["--fsr", "--accept-amd-license"],
+                    "license": {"name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md"},
+                },
+                {
+                    "id": "xess",
+                    "label": "Intel XeSS",
+                    "note": "XeSS upscaling, from Intel's GitHub (77 MB): best on Intel Arc, slower on other cards.",
+                    "os": ["windows"],
+                    "args": ["--xess", "--accept-intel-license"],
+                    "license": {"name": "Intel Simplified Software License", "url": "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt"},
+                },
             ],
         },
         "start": {"program": exe, "args": ["play", f"--out={{data}}/{name}"]},
@@ -103,10 +140,20 @@ def manifest(gid):
 
 
 def readme(gid):
-    name, title, ids, state = PORTS[gid]
+    name, title, ids, known = PORTS[gid]
+    known = f"\n\nKnown issues: {known}" if known else ""
     return f"""# {name}
 
 {BADGE}
+
+<p align="center">
+  <a href="{COFFEE}"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-support%20more%20ports-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
+</p>
+
+**This project is free and always will be.** Every port in this series, {title} included,
+is built with many hours of AI-assisted reverse engineering, and that AI time is paid. If you
+enjoy playing it, a coffee at **[buymeacoffee.com/mpolizel]({COFFEE})**
+keeps the AI running so **more games can be ported to PC**. Any amount helps, and thank you!
 
 **{title}** (Wii) recompiled to run natively on PC: Windows, and Linux (untested so far).
 
@@ -115,9 +162,16 @@ Nothing of the game comes with it. It is built on your PC from your own copy of 
 repository (see ENGINE.md): the game's program is turned into Rust and compiled, and plays on your graphics card
 with Vulkan, at any resolution and aspect ratio, with the fps unlocked.
 
-## State
+## Release candidate
 
-{state} It is a work in progress: expect bugs.
+This is still a **release candidate (RC)**, not a finished release: you may run into bugs, and your
+reports are what gets them fixed. If anything goes wrong, please
+[open an issue](https://github.com/{OWNER}/{name}/issues) and tell us:
+
+- what happened and where in the game, with a screenshot (F12) if it can be seen;
+- your graphics card, your system and the version you played;
+- the log, `game.log`: the **Logs** button in RecompLauncher, or the `logs` folder beside the
+  game's folder.{known}
 
 ## Playing
 
@@ -135,6 +189,10 @@ it installs Rust, and on Windows Microsoft's C++ build tools, if you allow it).
 Your copy can be an RVZ or WIA image made with Dolphin, an ISO, WBFS or CISO image (these need the
 Wii's common key: `--common-key=<file>`), or a folder Dolphin extracted it to.
 
+On Windows, `prepare` also fetches the upscalers you ask for, from their makers, when you accept
+their licences: `--dlss --accept-nvidia-license`, `--fsr --accept-amd-license`,
+`--xess --accept-intel-license`. Turn one on in the settings (F2).
+
 ## Controls
 
 Keyboard and mouse, any gamepad (as a Wii Remote and Nunchuk; one with motion sensors tilts and
@@ -144,15 +202,22 @@ points), or a real Wii Remote. F2 opens the settings, F3 the fps counter, F12 ta
 
 GPL-3.0-or-later (see LICENSE). The engine is based on FaceShip (GPL-3) and parts of wiikit (MIT).
 This project is not affiliated with Nintendo or the game's makers.
+
+<p align="center">
+  Enjoying {title} Recomp? <a href="{COFFEE}"><b>☕ Buy me a coffee</b></a> to help
+  bring the next game to PC.
+</p>
 """
 
 
 def notes(gid):
     """What the draft release says, a line of text to a list entry."""
-    name, title, ids, state = PORTS[gid]
+    name, title, ids, known = PORTS[gid]
     return [
-        f"A test version of **{title}** (Wii) for PC. {state} Expect bugs.",
+        f"**{title}** (Wii) for PC. This is still a **release candidate (RC)**: you may run into bugs. Please report any problem in [Issues](https://github.com/{OWNER}/{name}/issues), with what happened, where in the game, your graphics card and the log (how to find it is in the README).",
         "",
+        *(["New in this version:", "", *(f"- {line}" for line in NEWS[gid]), ""] if gid in NEWS else []),
+        *([f"Known issues: {known}", ""] if known else []),
         f"Nothing of the game comes with it: it is built on your PC from your own copy ({', '.join(ids)}), about 15 minutes the first time. How to play it is in the README.",
         "",
         "- Windows 10 or newer, 64-bit, with a graphics card that has Vulkan 1.3.",

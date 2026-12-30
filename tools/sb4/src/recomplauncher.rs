@@ -76,6 +76,23 @@ pub(crate) fn wrong_input(id: &str, why: &str) -> ExitCode {
 /// Each kit: the flag that accepts its maker's licence, and its name.
 const KIT_LICENCES: [(Part, &str); 3] = [(Part::Dlss, "accept-nvidia-license"), (Part::Fsr, "accept-amd-license"), (Part::Xess, "accept-intel-license")];
 
+/// The upscaler kits asked for with their makers' licences accepted, that this system takes; one
+/// asked for without its licence is said, and left out.
+pub(crate) fn accepted_kits(args: &Args) -> Vec<&'static sb4_kits::Kit> {
+    let mut kits = Vec::new();
+    for (part, licence) in KIT_LICENCES {
+        if !build::kit_here(part) || !args.flags.contains_key(part.id()) {
+            continue;
+        }
+        if !args.flags.contains_key(licence) {
+            println!("note: {} is not fetched: its maker's licence was not accepted (--{licence})", part.title());
+        } else if let Some(kit) = sb4_kits::for_this_system(part.id()) {
+            kits.push(kit);
+        }
+    }
+    kits
+}
+
 /// The optional parts as the setup step builds them: the HD texture pack when asked for, and each
 /// upscaler kit (where this system takes it) only when asked for with its maker's licence
 /// accepted, as the ticks on RecompLauncher's setup screen give them.

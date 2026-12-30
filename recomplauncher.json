@@ -93,6 +93,55 @@
           "name": "Microsoft Software License Terms",
           "url": "https://visualstudio.microsoft.com/license-terms/"
         }
+      },
+      {
+        "id": "dlss",
+        "label": "NVIDIA DLSS",
+        "note": "DLSS upscaling, Ray Reconstruction and frame generation, from NVIDIA's GitHub (276 MB). While DLSS is on in the game, NVIDIA's driver updater runs at each start and contacts NVIDIA.",
+        "os": [
+          "windows"
+        ],
+        "gpu": "nvidia",
+        "args": [
+          "--dlss",
+          "--accept-nvidia-license"
+        ],
+        "license": {
+          "name": "NVIDIA RTX SDKs license",
+          "url": "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt"
+        }
+      },
+      {
+        "id": "fsr",
+        "label": "AMD FSR (AMD's own library)",
+        "note": "AMD's own FSR 3.1 upscaler and FSR 3 frame generation, from AMD's GitHub (73 MB). They work on any graphics card. Without it, FSR upscaling is still there: the game carries its own.",
+        "os": [
+          "windows"
+        ],
+        "args": [
+          "--fsr",
+          "--accept-amd-license"
+        ],
+        "license": {
+          "name": "AMD FidelityFX SDK license",
+          "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/v2.4.0/Kits/FidelityFX/docs/license.md"
+        }
+      },
+      {
+        "id": "xess",
+        "label": "Intel XeSS",
+        "note": "XeSS upscaling, from Intel's GitHub (77 MB): best on Intel Arc, slower on other cards.",
+        "os": [
+          "windows"
+        ],
+        "args": [
+          "--xess",
+          "--accept-intel-license"
+        ],
+        "license": {
+          "name": "Intel Simplified Software License",
+          "url": "https://github.com/intel/xess/blob/v3.0.2/LICENSE.txt"
+        }
       }
     ]
   },

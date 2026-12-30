@@ -335,12 +335,24 @@ Remote on this engine, a gamepad's sensors, the remote's speaker in the template
 `crates/settings/src/profile.rs` says what the menus know of a game, found by the start of its disc
 code: what each action does there, where a gamepad and the keyboard have it from the start, which
 rows apply (second player, tilting, the hero's drop shadow), and how a shake is made. A game with none gets
-`PLAIN`: the remote's button names, nothing of Galaxy's. So far: the Galaxies and Bully.
+`PLAIN`: the remote's button names, nothing of Galaxy's. So far: the Galaxies, Bully and New Super
+Mario Bros. Wii.
 
 - `Swing::Together` holds one pose with both hands (Galaxy's spin). `Swing::EachHand` throws the
   remote (`shake`) or the Nunchuk (`nunchuk_shake`) forward and back by itself: Bully averages the
   change of acceleration over 15 samples and wants more than 1.8 g (801f7f10), which a held pose
   never gives. Its punches are pad buttons 12 (remote, right) and 13 (Nunchuk, left).
+- `Swing::UpAndDown` turns both hands up and down, the other way at each read: New Super Mario Bros.
+  Wii counts four frames whose pull along y changed by 0.28 g (800b6250), so Galaxy's pose, which
+  only goes sideways, was no shake there (no spin, no propeller) until 29 December 2026.
+- `stick_tilts`: the right stick rolls the remote where a game points at nothing and tilts lifts
+  (New Super Mario Bros. Wii), with or without a gamepad's sensors. `look X Y` does it in a script.
+- PlayStation and Switch pads need `SDL3.dll` beside the game for their sensors: a port's `prepare`
+  puts it there (`ports.rs`). Bully's and Super Mario Galaxy's v0.0.1rc did not.
+- **Sound a game is a little late with** (`Dsp::wait_for_game`): AX mixes 3 ms at a time, and the
+  game's thread can be busy for 1 to 2 ms with one graphics command (New Super Mario Bros. Wii
+  changes a large texture every frame). A buffer not said in time was silence at once, 60 times a
+  second; now it is waited for up to 12 ms, out of the 30 ms the output keeps, and caught up with.
 - To write one: the game's own controls page is the best source (`SB4_CTL` with `press` and `shot`).
   `SPIN` and `NSPIN` shake the remote and the Nunchuk there. `SB4_MENU=controls:24` opens our menu on
   a row, to look at it in the background.
@@ -378,6 +390,39 @@ rows apply (second player, tilting, the hero's drop shadow), and how a shake is 
   sound was measured in a file, not listened to. Not tried: a real controller, the games
   that shake both hands. The tutorial's film has a thin upright line at its middle.
 - Settings are kept by game, in `sb4-recomp/<title>`.
+
+## Upscalers and path tracing in the other games
+
+Until 30 December 2026 a port was set up without the makers' upscalers. `prepare` now takes `--dlss`,
+`--fsr` and `--xess`, each with its maker's licence accepted (`recomplauncher::accepted_kits`), and
+fetches them beside the game's program (`hd/kits`); the manifest offers them as options.
+
+Tried on an RTX 5070, on recorded frames of all eight games: DLSS, AMD's FSR, the engine's own FSR and
+XeSS all draw the right picture. In play: DLSS in Donkey Kong and New Super Mario Bros. Wii; FSR frame
+generation in Donkey Kong (60 to 120). DLSS frame generation was not seen: it needs Windows'
+hardware-accelerated GPU scheduling, off on that computer.
+
+Path tracing runs in Galaxy, Mario Kart, Epic Mickey, Donkey Kong, Kirby and Bully; it takes about 16
+seconds to compile the first time, drawn as ever until then (so a replay needs `SB4_REPLAYS=1200`).
+Kirby is too dark in a cave and Donkey Kong's sand has specks. It stays off unless chosen.
+
+Found by looking at pictures one after another, not at one (a still says nothing of flicker), and mended:
+
+- A game that reads its picture back half way (New Super Mario Bros. Wii, Donkey Kong, Mario Kart) hands it
+  over in parts, cut elsewhere from picture to picture. The upscaler forgot its history at each. Now each
+  part's motion is from the whole of the picture before (`joined`), and the motion vectors go on over them.
+- A flat world held against depth is not the interface (`flat_world`).
+- Textures painted in the framebuffer each time (Mario's hills take their light from them) get no jitter
+  (`texture_draws`).
+- Path traced, a framebuffer copy painted once is a texture, not a reflection (`painted_once`): Bully's
+  jacket was a mirror.
+
+- An interface drawn with the scene (Kirby, Mario) trembled with FSR and XeSS: standing still and opaque, it
+  now keeps half its history (mode 3 of `motion_out`; with all of it, a digit that changed kept bits of the last).
+
+Left: with XeSS that interface still trembles a little.
+The shaders are compiled apart: `cargo run -p sb4-shaders` after changing one, or the change is not there.
+A recorded frame does not hold textures painted before it (Bully's jacket is black in one): play up to it.
 
 ## What another game still lacks
 

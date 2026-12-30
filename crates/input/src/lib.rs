@@ -1012,6 +1012,7 @@ impl Host {
                 stick: self.scripted_stick,
                 shake: std::mem::take(&mut self.tapped_shake),
                 nunchuk_shake: std::mem::take(&mut self.tapped_nunchuk_shake),
+                lean: self.scripted_look.and_then(rolled_by_stick),
                 ..Remote::default()
             };
             return vr.map_or(scripted, |vr| join(scripted, vr));
@@ -1037,6 +1038,13 @@ impl Host {
         }
         remote.pointer = self.point(pad.as_ref(), felt, dt);
         remote.lean = felt.up.filter(|_| self.settings.motion_tilt).map(motion::lean);
+        // The right stick rolls the remote in a game that points at nothing, on top of what a
+        // gamepad with sensors is leant; the keys that push the pointer do the same.
+        let pushed = pad.as_ref().map_or([0.0, 0.0], |pad| self.look_by(pad));
+        if let Some([roll, _]) = rolled_by_stick(further(pushed, self.pointer_keys())) {
+            let [felt, tip] = remote.lean.unwrap_or_default();
+            remote.lean = Some([(felt + roll).clamp(-FULL_ROLL, FULL_ROLL), tip]);
+        }
         if let Some(real) = real {
             self.with_real(&mut remote, real);
             self.update_rumble();
@@ -1904,6 +1912,14 @@ pub fn center_pointer() {
 /// Holds the right stick at `position` for [`look_stick`] (for scripted runs).
 pub fn hold_look(position: [f32; 2]) {
     with_host(|h| h.scripted_look = Some(clamp_unit(position)));
+}
+
+/// How far the right stick pushed all the way rolls the remote, in the games it does.
+const FULL_ROLL: f32 = 60.0 * std::f32::consts::PI / 180.0;
+
+/// The lean of a remote the right stick (x right, y up) rolls; `None` in the games it does not.
+fn rolled_by_stick([x, _]: [f32; 2]) -> Option<[f32; 2]> {
+    sb4_settings::profile().stick_tilts.then_some([x.clamp(-1.0, 1.0) * FULL_ROLL, 0.0])
 }
 
 /// The remote and Nunchuk as the player is holding them now.

@@ -2377,7 +2377,9 @@ impl Pages<'_> {
         rows.note(
             ui,
             cx,
-            if !tilts {
+            if sb4_settings::profile().stick_tilts {
+                "Turned off, a shake is only the button's. The sensors are PlayStation and Switch pads'; an Xbox pad has none. The right stick tilts the Wii Remote with any gamepad, in the levels with lifts or lights that follow it."
+            } else if !tilts {
                 "PlayStation and Switch pads. The pointer follows the gamepad while it points."
             } else {
                 "PlayStation and Switch pads. The pointer follows the gamepad while it points; clicking the right stick brings it back to the middle. Tilting steers the Star Ball and Fluzzard, level as the gamepad is held when each starts. In a headset, turning the right controller steers them the same way."

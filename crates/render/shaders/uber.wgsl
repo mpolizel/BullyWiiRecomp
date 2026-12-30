@@ -1747,7 +1747,8 @@ struct MotionOut {
 // and their like (`soft_cut`): what they are over keeps its movement, and has little trust; 5, a
 // particle (a spark, a flame, a drop of lava: see `particle` in the renderer): what it is over keeps
 // its movement, and where it shows, the pictures before are not to be trusted at all, as it moves
-// on its own; else nothing (what is drawn through, added on or multiplied in moves with what it is
+// on its own; 6, a piece of a flat world cut out by its alpha (`flat_world` in the renderer): its own
+// movement, as much as it covers; else nothing (what is drawn through, added on or multiplied in moves with what it is
 // drawn over).
 // The interface's mask goes up to 0.9, not 1: FSR's guide finds values near 1 rarely look good
 // and asks for about 0.9 at most (XeSS holds its own at 0.8; DLSS takes 1 as no history).
@@ -1779,14 +1780,21 @@ fn motion_out(in: Varyings, alpha: f32) -> MotionOut {
         out.motion = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         out.reactive = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     } else if (mode == 3u) {
+        // (Where it stands still and hides what is behind it, the pictures before show it as well:
+        // with next to no trust in them, the letters trembled with the jitter in FSR and XeSS. Half
+        // of it: with all, a number that changed kept bits of the one before.)
+        let still = (pc.motion & 16u) == 0u && dot(moved, moved) < 1e-4;
         out.motion = vec4<f32>(0.0, 0.0, 0.0, a);
-        out.reactive = vec4<f32>(INTERFACE_REACTIVE, 0.0, 0.0, a);
+        out.reactive = vec4<f32>(select(INTERFACE_REACTIVE, INTERFACE_REACTIVE * (1.0 - 0.5 * a), still), 0.0, 0.0, a);
     } else if (mode == 4u) {
         out.motion = vec4<f32>(0.0);
         out.reactive = vec4<f32>(INTERFACE_REACTIVE, 0.0, 0.0, a);
     } else if (mode == 5u) {
         out.motion = vec4<f32>(0.0);
         out.reactive = vec4<f32>(PARTICLE_REACTIVE, 0.0, 0.0, select(0.0, 1.0, a >= PARTICLE_SHOWS));
+    } else if (mode == 6u) {
+        out.motion = vec4<f32>(moved, 0.0, a);
+        out.reactive = vec4<f32>(select(0.0, JUMPED_REACTIVE, (pc.motion & 16u) != 0u), 0.0, 0.0, a);
     } else {
         out.motion = vec4<f32>(0.0);
         out.reactive = vec4<f32>(0.0);

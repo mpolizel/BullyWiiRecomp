@@ -56,6 +56,8 @@ const REST: [f32; 3] = [0.0, -1.0, 0.0];
 const SHAKE: [f32; 3] = [1.5, -1.0, 0.0];
 /// The Nunchuk's swing test needs 2 g; KPAD clamps Nunchuk acceleration to ±2.1 g.
 const NUNCHUK_SHAKE: [f32; 3] = [2.1, 0.0, 0.0];
+/// How far up and down a hand is thrown with [`Swing::UpAndDown`], in g from rest.
+const BOUNCE: f32 = 1.0;
 /// Samples a shake pose is held. Exactly this long: a shorter pulse makes the game see a
 /// second swing when the pulse leaves its 20-sample comparison window.
 const SHAKE_SAMPLES: u32 = 20;
@@ -317,6 +319,8 @@ pub struct Synth {
     acc: [f32; 3],
     nunchuk_acc: [f32; 3],
     swing: Swing,
+    /// Which way the hands go in this read, with [`Swing::UpAndDown`].
+    up: bool,
     /// The remote's shake, and with [`Swing::Together`] the Nunchuk's too.
     shake: Shaker,
     /// The Nunchuk's own, with [`Swing::EachHand`].
@@ -355,6 +359,7 @@ impl Synth {
             acc: REST,
             nunchuk_acc: REST,
             swing: Swing::Together,
+            up: false,
             shake: Shaker::STILL,
             nunchuk_shake: Shaker::STILL,
             hands: Hands::STILL,
@@ -422,6 +427,8 @@ impl Synth {
             (p, None) => p.unwrap_or([0.0, 0.0]),
         };
         let mut prev_pos = start;
+        // (Turned once a read: a game that compares what it read with the frame before sees each.)
+        self.up = !self.up;
         let mut out = Vec::with_capacity(n);
         let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
         let less = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -436,7 +443,7 @@ impl Synth {
         for i in 0..n {
             // Motion: start a shake when asked and allowed.
             let (shaking, nunchuk_shaking, together) = match self.swing {
-                Swing::Together => (self.shake.step(remote.shake), 0, None),
+                Swing::Together | Swing::UpAndDown => (self.shake.step(remote.shake), 0, None),
                 Swing::EachHand => {
                     let ([right, left], together) = self.hands.sample([remote.shake, remote.nunchuk_shake]);
                     (self.shake.throw(right), self.nunchuk_shake.push(left), together)
@@ -444,7 +451,11 @@ impl Synth {
             };
             let (acc, nunchuk_acc) = match self.swing {
                 Swing::Together if shaking > 0 => (SHAKE, NUNCHUK_SHAKE),
-                Swing::Together => (REST, REST),
+                Swing::UpAndDown if shaking > 0 => {
+                    let thrown = [0.0, if self.up { BOUNCE } else { -BOUNCE } + REST[1], 0.0];
+                    (thrown, thrown)
+                }
+                Swing::Together | Swing::UpAndDown => (REST, REST),
                 Swing::EachHand => (together.unwrap_or(thrust(shaking)), together.unwrap_or(pushed(nunchuk_shaking, self.hands.were_both, remote.stick))),
             };
             // A real remote's own acceleration, with a shake asked for by a key or a gamepad
@@ -916,6 +927,53 @@ mod tests {
         assert_eq!(swings(&nunchuk, 2.0), 1);
         // The pose is held for exactly 20 samples.
         assert_eq!(core.iter().filter(|a| **a == SHAKE).count(), 20);
+    }
+
+    /// New Super Mario Bros. Wii's own test (800b6250), as its profile tells it: how many shakes
+    /// it finds in the remote's acceleration as read in each frame.
+    fn bounces(frames: &[[f32; 3]]) -> usize {
+        let (mut count, mut moved, mut quiet, mut wait) = (0, 0, 0, 0);
+        for pair in frames.windows(2) {
+            if wait > 0 {
+                wait -= 1;
+                continue;
+            }
+            let [x, y, z]: [f32; 3] = std::array::from_fn(|i| (pair[1][i] - pair[0][i]).abs());
+            if y < 0.28 {
+                if moved != 0 {
+                    quiet += 1;
+                    if quiet >= 3 {
+                        (moved, quiet) = (0, 0);
+                    }
+                }
+                continue;
+            }
+            moved += 1;
+            if moved >= 4 && !(x > y && x > z) {
+                (count, moved, wait) = (count + 1, 0, 5);
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn a_press_bounces_the_remote_once_for_a_game_that_counts_frames() {
+        let shakes = |swing, frame_time: f64, held: std::ops::Range<usize>, lean| {
+            let mut s = Synth::new().swinging(swing).tilting(true);
+            let frames: Vec<_> = (0..120)
+                .map(|f| s.read(&Remote { shake: held.contains(&f), lean, ..Remote::default() }, frame_time, 16, &mut game_repeat())[0].acc)
+                .collect();
+            bounces(&frames)
+        };
+        for rate in [59.94, 60.0, 61.0] {
+            for lean in [None, Some([0.0, 0.0]), Some([0.8, 0.0])] {
+                assert_eq!(shakes(Swing::UpAndDown, 1.0 / rate, 10..11, lean), 1, "{rate} {lean:?}");
+                assert_eq!(shakes(Swing::UpAndDown, 1.0 / rate, 10..18, lean), 1, "{rate} {lean:?}");
+            }
+        }
+        // Held down it goes on, a shake at a time; Galaxy's own shake is none here.
+        assert!((4..=7).contains(&shakes(Swing::UpAndDown, FRAME, 0..120, None)));
+        assert_eq!(shakes(Swing::Together, FRAME, 0..120, None), 0);
     }
 
     /// A real remote that felt these accelerations since the last read (the last of them, or

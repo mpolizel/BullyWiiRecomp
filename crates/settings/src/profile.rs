@@ -12,6 +12,9 @@ pub enum Swing {
     /// The remote and the Nunchuk together, thrown to the side and held there a moment: what
     /// the Galaxies take for a spin.
     Together,
+    /// The remote and the Nunchuk together, up and down over and over, the other way each time
+    /// the game reads them: for games that count the frames in which a hand turned round.
+    UpAndDown,
     /// Each hand by itself ([`Action::Shake`] the remote, [`Action::NunchukShake`] the Nunchuk),
     /// thrown forward and back over and over: for games that measure how much a hand shakes.
     EachHand,
@@ -38,6 +41,9 @@ pub struct Profile {
     pub co_star: bool,
     /// Tilting the remote steers something in the game, so a gamepad can be tilted for it.
     pub tilts: bool,
+    /// Rolling the remote is all the right hand does besides its buttons (nothing is pointed
+    /// at), so a gamepad's right stick rolls it, with or without motion sensors.
+    pub stick_tilts: bool,
     /// The game's hero has a shadow that the path tracer can drop straight under him.
     pub drop_shadow: bool,
 }
@@ -68,6 +74,7 @@ pub static GALAXY: Profile = Profile {
     swing: Swing::Together,
     co_star: true,
     tilts: true,
+    stick_tilts: false,
     drop_shadow: true,
 };
 
@@ -85,6 +92,7 @@ pub static PLAIN: Profile = Profile {
     swing: Swing::Together,
     co_star: false,
     tilts: false,
+    stick_tilts: false,
     drop_shadow: false,
 };
 
@@ -140,10 +148,48 @@ pub static BULLY: Profile = Profile {
     swing: Swing::EachHand,
     co_star: false,
     tilts: false,
+    stick_tilts: false,
     drop_shadow: false,
 };
 
-static DESCRIBED: [&Profile; 2] = [&GALAXY, &BULLY];
+/// New Super Mario Bros. Wii, played with the Nunchuk. Its pads (800b5c60) turn that way's
+/// buttons into the sideways remote's (800b6080): A is 2 (jump), Z is 1 (dash and grab), B is
+/// both 1 and B, C, 1 and 2 are A. A shake (800b6250) is four frames in which the remote's pull up
+/// and down changed by 0.28 g or more, with fewer than three without in between; the way along
+/// the remote must not change the most. It tilts lifts and lights by the remote's roll (800b61a0).
+pub static NEW_BROS: Profile = Profile {
+    codes: &["SMN"],
+    does: &[
+        (Action::StickUp, "Up, Enter Door"),
+        (Action::StickDown, "Crouch, Pipe"),
+        (Action::StickLeft, "Move Left"),
+        (Action::StickRight, "Move Right"),
+        (Action::A, "Jump, Confirm"),
+        (Action::B, "Run, Back, Items"),
+        (Action::Z, "Run, Grab"),
+        (Action::C, "Bubble, View Map"),
+        (Action::Plus, "Pause"),
+        (Action::Minus, "Select World"),
+        (Action::Shake, "Spin, Fly"),
+    ],
+    idle: &[Action::One, Action::Two],
+    // As on the later consoles' games of the series: run on the left face button, the shake on a
+    // shoulder, where the thumb need not leave jump and run.
+    gamepad: &[
+        (Action::A, Slot::Alt, None),
+        (Action::B, Slot::Main, Some(PadButton::West)),
+        (Action::Shake, Slot::Main, Some(PadButton::RightTrigger)),
+        (Action::Z, Slot::Alt, Some(PadButton::RightTrigger2)),
+    ],
+    keyboard: &[],
+    swing: Swing::UpAndDown,
+    co_star: false,
+    tilts: true,
+    stick_tilts: true,
+    drop_shadow: false,
+};
+
+static DESCRIBED: [&Profile; 3] = [&GALAXY, &BULLY, &NEW_BROS];
 
 impl Profile {
     /// What is known of the game whose disc's code is `game_id` ("RB7E54").
@@ -202,7 +248,7 @@ mod tests {
 
     #[test]
     fn a_game_is_known_by_its_disc_code() {
-        for (id, want) in [("RMGE01", &GALAXY), ("SB4P01", &GALAXY), ("RB7E54", &BULLY), ("SUKE01", &PLAIN), ("", &PLAIN)] {
+        for (id, want) in [("RMGE01", &GALAXY), ("SB4P01", &GALAXY), ("RB7E54", &BULLY), ("SMNE01", &NEW_BROS), ("SUKE01", &PLAIN), ("", &PLAIN)] {
             assert!(std::ptr::eq(Profile::of(id), want), "{id}");
         }
     }

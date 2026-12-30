@@ -1111,6 +1111,11 @@ struct Pace {
     /// `shown_frame` came whole and was drawn as it came: it is the one drawn again under the
     /// settings menu, `whole` being empty then (see [`App::draw_again`]).
     shown_whole: bool,
+    /// A game that waits for the graphics chip half way through a picture hands it over in
+    /// parts, not always cut at the same places: those before the one that shows it, of the
+    /// picture being drawn. Each has its motion from the whole of the picture shown before
+    /// (`shown_frame`, which is put together from its own parts: see [`joined`]).
+    parts: Vec<Arc<Frame>>,
     motion_blocks: Vec<Blocks>,
     /// Drawing does not keep up with the game for frames between its own (see [`Pace::keep_up`]):
     /// its frames are drawn as they come, as without frame interpolation; how many game frames
@@ -1134,6 +1139,27 @@ struct Pace {
 /// for things with no partner there.
 fn camera_before(pairing: &Option<Pairing>) -> Option<Motion> {
     pairing.as_ref().filter(|p| !p.cut).and_then(|p| p.camera)
+}
+
+/// The draws of a picture handed over in `parts` and a `last` one, as one frame, for the next
+/// picture's to be matched with: their registers, not what the renderer draws them from.
+fn joined(parts: &[Arc<Frame>], last: &Frame) -> Frame {
+    let mut whole = Frame::default();
+    (whole.number, whole.picture) = (last.number, last.picture);
+    for part in parts.iter().map(Arc::as_ref).chain([last]) {
+        let after = whole.consts.len() as u32;
+        whole.consts.extend_from_slice(&part.consts);
+        whole.commands.extend(part.commands.iter().filter_map(|c| {
+            let Command::Draw(draw) = c else { return None };
+            let mut draw = draw.clone();
+            let b = &mut draw.blocks;
+            for at in [&mut b.matrices, &mut b.normals, &mut b.post, &mut b.lights, &mut b.xf_regs, &mut b.bp, &mut b.extra] {
+                *at += after;
+            }
+            Some(Command::Draw(draw))
+        }));
+    }
+    whole
 }
 
 /// The draws' register blocks of `current` as the game made them.
@@ -1189,6 +1215,7 @@ impl Pace {
             shown_at: None,
             shown_frame: None,
             shown_whole: false,
+            parts: Vec::new(),
             motion_blocks: Vec::new(),
             behind: false,
             turning: 0,
@@ -1778,6 +1805,7 @@ impl App {
             pace.shown_at = pace.shown_at.map(|t| t - 1.0);
             pace.shown_frame = None;
             pace.shown_whole = false;
+            pace.parts.clear();
             let pairing = Instant::now();
             // (Made while the frame waited for its turn, if it had to.)
             pace.pairing = pace.before.as_ref().map(|before| pace.pairer.take(before, &frame).unwrap_or_else(|| Pairing::new(before, &frame, camera.as_ref())));
@@ -1976,10 +2004,41 @@ impl App {
         }
     }
 
+    /// Draws a part of a picture that is shown with a later one, with an upscaler: given where its
+    /// draws were in the picture shown before. (Without, all that these parts
+    /// draw, the whole world in New Super Mario Bros. Wii, was where it is now for the upscaler,
+    /// which forgot the pictures before each time: the scenery trembled.)
+    fn draw_part(&mut self, frame: &Frame) {
+        let pace = &mut self.pace;
+        let result = match &pace.shown_frame {
+            Some(before) => {
+                let pairing = Pairing::new(before, frame, None);
+                let mut between = Between { pairing: &pairing, before, current: frame, t: None, shown: None };
+                let reset = motion_from(&mut between, Some(0.0), &mut pace.motion_blocks);
+                self.renderer.set_motion(Some(&mut pace.motion_blocks), reset);
+                self.renderer.render_blended(frame, Some(&between), true)
+            }
+            None => {
+                own_blocks(frame, &mut pace.motion_blocks);
+                self.renderer.set_motion(Some(&mut pace.motion_blocks), true);
+                self.renderer.render_blended(frame, None, true)
+            }
+        };
+        if let Err(e) = result {
+            self.fail(format!("rendering: {e}"));
+        }
+    }
+
     /// Draws a game frame as it came (not blended between two), shown or not, and keeps it (see
     /// [`Pace::keep_drawn`]). With an upscaler, a shown one is given where its draws were in
     /// the game frame shown before.
     fn draw_as_it_came(&mut self, frame: Arc<Frame>, whole: bool, show: bool) {
+        if !shows(&frame) && show && self.renderer.wants_motion() && frame.commands.iter().any(|c| matches!(c, Command::Draw(_))) {
+            self.draw_part(&frame);
+            self.pace.parts.push(frame.clone());
+            self.pace.keep_drawn(frame, whole, false);
+            return;
+        }
         let moving = show && shows(&frame) && self.renderer.wants_motion();
         if moving {
             let pace = &mut self.pace;
@@ -2007,6 +2066,8 @@ impl App {
         } else {
             self.draw(&frame, show);
         }
+        let parts = if shows(&frame) { std::mem::take(&mut self.pace.parts) } else { Vec::new() };
+        let frame = if moving && !parts.is_empty() { Arc::new(joined(&parts, &frame)) } else { frame };
         self.pace.keep_drawn(frame, whole, moving);
     }
 
@@ -2441,6 +2502,7 @@ impl App {
         self.renderer = renderer;
         let pace = &mut self.pace;
         (pace.current, pace.held, pace.pairing, pace.shown_frame, pace.drawn) = (None, None, None, None, false);
+        pace.parts.clear();
         // Frame generation makes the pictures between, where it is on; else the window does,
         // as the settings say.
         let interpolate = graphics.frame_interpolation && !self.menu.dumping;
@@ -2914,6 +2976,35 @@ fn finish_create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The parts of a picture put together: each draw still finds its own registers.
+    #[test]
+    fn a_picture_in_parts_is_put_together_for_the_next() {
+        use sb4_gx::frame::Topology;
+        let part = |words: [u32; 2], shows: bool| {
+            let mut frame = Frame::default();
+            frame.consts = words.to_vec();
+            frame.commands.push(Command::Draw(sb4_gx::frame::Draw {
+                source: 0,
+                topology: Topology::Triangles,
+                first_index: 0,
+                index_count: 3,
+                blocks: Blocks { matrices: 1, ..Blocks::default() },
+                state: Default::default(),
+                textures: Default::default(),
+                geometry: 0,
+                six_bits: false,
+            }));
+            if shows {
+                let source = sb4_gx::frame::Rect { x: 0, y: 0, width: 640, height: 456 };
+                frame.commands.push(Command::Present { source, filter: Default::default(), gamma: 1.0 });
+            }
+            frame
+        };
+        let whole = joined(&[Arc::new(part([1, 2], false)), Arc::new(part([3, 4], false))], &part([5, 6], true));
+        let read: Vec<u32> = whole.commands.iter().map(|c| if let Command::Draw(d) = c { whole.consts[d.blocks.matrices as usize] } else { 0 }).collect();
+        assert_eq!(read, [2, 4, 6]);
+    }
 
     /// Frame interpolation is left where two pictures do not fit between game frames, some game
     /// frames in a row, and taken up again where three do for longer; at once where nothing is

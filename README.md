@@ -18,9 +18,16 @@ Nothing of the game comes with it. It is built on your PC from your own copy of 
 repository (see ENGINE.md): the game's program is turned into Rust and compiled, and plays on your graphics card
 with Vulkan, at any resolution and aspect ratio, with the fps unlocked.
 
-## State
+## Release candidate
 
-Plays through the opening, the tutorial and the first fight, with a gamepad's buttons laid out for it and shown in the game's English instructions; the rest is still being tested. It is a work in progress: expect bugs.
+This is still a **release candidate (RC)**, not a finished release: you may run into bugs, and your
+reports are what gets them fixed. If anything goes wrong, please
+[open an issue](https://github.com/mpolizel/BullyWiiRecomp/issues) and tell us:
+
+- what happened and where in the game, with a screenshot (F12) if it can be seen;
+- your graphics card, your system and the version you played;
+- the log, `game.log`: the **Logs** button in RecompLauncher, or the `logs` folder beside the
+  game's folder.
 
 ## Playing
 

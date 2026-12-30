@@ -101,7 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NOTES: |
-            A test version of **Bully: Scholarship Edition** (Wii) for PC. Plays through the opening, the tutorial and the first fight, with a gamepad's buttons laid out for it and shown in the game's English instructions; the rest is still being tested. Expect bugs.
+            **Bully: Scholarship Edition** (Wii) for PC. This is still a **release candidate (RC)**: you may run into bugs. Please report any problem in [Issues](https://github.com/mpolizel/BullyWiiRecomp/issues), with what happened, where in the game, your graphics card and the log (how to find it is in the README).
 
             Nothing of the game comes with it: it is built on your PC from your own copy (RB7E54), about 15 minutes the first time. How to play it is in the README.
 

@@ -2,6 +2,15 @@
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
+<p align="center">
+  <a href="https://buymeacoffee.com/mpolizel"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-support%20more%20ports-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black" alt="Buy me a coffee"></a>
+</p>
+
+**This project is free and always will be.** Every port in this series, Bully: Scholarship Edition included,
+is built with many hours of AI-assisted reverse engineering, and that AI time is paid. If you
+enjoy playing it, a coffee at **[buymeacoffee.com/mpolizel](https://buymeacoffee.com/mpolizel)**
+keeps the AI running so **more games can be ported to PC**. Any amount helps, and thank you!
+
 **Bully: Scholarship Edition** (Wii) recompiled to run natively on PC: Windows, and Linux (untested so far).
 
 Nothing of the game comes with it. It is built on your PC from your own copy of the game
@@ -38,3 +47,8 @@ points), or a real Wii Remote. F2 opens the settings, F3 the fps counter, F12 ta
 
 GPL-3.0-or-later (see LICENSE). The engine is based on FaceShip (GPL-3) and parts of wiikit (MIT).
 This project is not affiliated with Nintendo or the game's makers.
+
+<p align="center">
+  Enjoying Bully: Scholarship Edition Recomp? <a href="https://buymeacoffee.com/mpolizel"><b>☕ Buy me a coffee</b></a> to help
+  bring the next game to PC.
+</p>

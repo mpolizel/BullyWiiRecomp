@@ -420,6 +420,9 @@ Found by looking at pictures one after another, not at one (a still says nothing
 - An interface drawn with the scene (Kirby, Mario) trembled with FSR and XeSS: standing still and opaque, it
   now keeps half its history (mode 3 of `motion_out`; with all of it, a digit that changed kept bits of the last).
 
+- Coordinates are rounded with one allowance for all, a part of a pixel (`fixed_coord`): Epic Mickey's blur had thin
+  upright lines at sizes that are not a whole number of times the console's (every upscaler's "quality").
+
 Left: with XeSS that interface still trembles a little.
 The shaders are compiled apart: `cargo run -p sb4-shaders` after changing one, or the change is not there.
 A recorded frame does not hold textures painted before it (Bully's jacket is black in one): play up to it.

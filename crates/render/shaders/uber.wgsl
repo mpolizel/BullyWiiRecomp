@@ -1368,10 +1368,14 @@ fn coord_scale(tc: u32) -> vec2<f32> {
 
 // Coordinate `tc` in fixed point: texels times 128. Drawn larger than the console's, a pixel's
 // centre can fall right on a texel's edge, where the console's sum is exact and the float one a
-// hair under it or over it; half a unit more gives the console's (Bully's movies, whose texels are
-// put in place by an indirect lookup, had a line of wrong texels there).
+// hair under it or over it; a hair more gives the console's (Bully's movies, whose texels are
+// put in place by an indirect lookup, had a line of wrong texels there). The hair is a part of a
+// pixel, the same place on screen for every coordinate: with half a unit of each one's own, a
+// lookup with large texels went on to its next before the texture it moves did (Epic Mickey's
+// blur, drawn at sizes like 1.33 times the console's, had thin upright lines).
 fn fixed_coord(st: vec2<f32>, tc: u32) -> vec2<i32> {
-    return vec2<i32>(floor(st * coord_scale(tc) * 128.0 + 0.5));
+    let hair = (abs(ddx[tc]) + abs(ddy[tc])) / 128.0;
+    return vec2<i32>(floor((st + hair) * coord_scale(tc) * 128.0));
 }
 
 // Where a fixed-point coordinate is sampled: half a unit (1/256 texel) in, so that one on a

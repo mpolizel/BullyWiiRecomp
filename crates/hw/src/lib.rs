@@ -52,8 +52,9 @@ pub struct Paths {
     /// Host folder standing in for the console's internal storage.
     pub nand: PathBuf,
     /// Where the game's save as it was is kept before the game replaces it (see [`saves`]):
-    /// the folder, and the save's file name in the title's data folder. `None`: no backups.
-    pub save_backups: Option<(PathBuf, String)>,
+    /// the folder, and the save's file name in the title's data folder, or none for every save
+    /// there. `None`: no backups.
+    pub save_backups: Option<(PathBuf, Option<String>)>,
     /// The console's language, as its number for it (1 English, 3 French, 4 Spanish), set in
     /// the console's settings at every start. `None`: as the settings have it.
     pub language: Option<u8>,
@@ -187,8 +188,8 @@ fn raise_timer_resolution() {
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn GetCurrentProcess() -> isize;
-        fn SetProcessInformation(process: isize, class: i32, information: *const PowerThrottling, size: u32) -> i32;
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn SetProcessInformation(process: *mut std::ffi::c_void, class: i32, information: *const PowerThrottling, size: u32) -> i32;
     }
     /// `PROCESS_POWER_THROTTLING_STATE`: which policies the process decides itself, and what it wants of them.
     #[repr(C)]
@@ -300,7 +301,13 @@ fn title_environment(paths: &Paths) -> std::io::Result<ios::Environment> {
             .save_backups
             .as_ref()
             .filter(|_| mod_save.is_none())
-            .map(|(dir, file)| std::sync::Arc::new(saves::SaveBackups::new(dir.clone(), &format!("{}/data/{file}", ios::es::Title::dir(id))))),
+            .map(|(dir, file)| {
+                let data = format!("{}/data", ios::es::Title::dir(id));
+                std::sync::Arc::new(match file {
+                    Some(file) => saves::SaveBackups::new(dir.clone(), &format!("{data}/{file}")),
+                    None => saves::SaveBackups::of_folder(dir.clone(), &data),
+                })
+            }),
     })
 }
 

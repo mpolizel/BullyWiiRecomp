@@ -229,9 +229,22 @@ pub struct FileSystem {
     pub root: PathBuf,
     /// Owner group reported for files: the title's two-character maker code.
     pub group_id: u16,
+    /// Where a save as it was is kept before the game deletes it or moves another in its place.
+    pub backups: Option<Arc<SaveBackups>>,
 }
 
 impl FileSystem {
+    /// The file `path` is about to go, for the one at `new` (or none).
+    fn keep_save(&self, path: &str, host: &Path, new: Option<&Path>) {
+        let Some(backups) = self.backups.as_ref().filter(|b| b.covers(path)) else { return };
+        let new = new.and_then(|new| fs::read(new).ok()).unwrap_or_default();
+        // (A save that was not there is one this run makes: nothing to keep, and it is told so.)
+        let old = if host.is_file() { fs::read(host) } else { Ok(Vec::new()) };
+        if let Ok(old) = old {
+            backups.before_overwrite(path, &old, &new);
+        }
+    }
+
     fn resolve(&self, mem: Mem, addr: u32) -> Result<(String, PathBuf), i32> {
         let path = mem.read_cstr(addr, 64);
         let host = host_path(&self.root, &path).ok_or(fs_err::EINVAL)?;
@@ -324,6 +337,7 @@ impl Device for FileSystem {
                         return Err(fs_err::EBUSY);
                     }
                     note_change();
+                    self.keep_save(&path, &host, None);
                     let removed = if host.is_dir() { fs::remove_dir_all(&host) } else { fs::remove_file(&host) };
                     removed.map(|_| err::OK).map_err(|_| fs_err::ENOENT)
                 }
@@ -344,6 +358,7 @@ impl Device for FileSystem {
                     if host_from.is_dir() && host_to.is_file() {
                         let _ = fs::remove_file(&host_to);
                     }
+                    self.keep_save(&to, &host_to, Some(&host_from));
                     // In one step: the file there before is never gone without the new one
                     // in its place.
                     replace(&host_from, &host_to).map(|_| err::OK).map_err(|e| {
@@ -547,7 +562,7 @@ impl StorageFile {
             if let Some(backups) = &writing.backups {
                 // Never in the save's way: what cannot be read is not backed up.
                 if let (Ok(old), Ok(new)) = (fs::read(&writing.host), fs::read(&writing.copy)) {
-                    backups.before_overwrite(&old, &new);
+                    backups.before_overwrite(&writing.path, &old, &new);
                 }
                 die_in_save();
             }
@@ -797,9 +812,29 @@ mod tests {
     }
 
     #[test]
+    fn a_save_moved_over_or_deleted_is_backed_up_first() {
+        let (root, mem) = (storage("kept"), Mem::new());
+        let data = root.join("data");
+        for (name, bytes) in [("a.sav", "old a"), ("b.sav", "old b"), ("new", "new a")] {
+            fs::write(data.join(name), bytes).unwrap();
+        }
+        let backups = Some(Arc::new(SaveBackups::of_folder(root.join("saves"), "/data")));
+        let mut device = FileSystem { root: root.clone(), group_id: 0x3031, backups };
+        assert_eq!(rename(&mut device, mem, "/data/new", "/data/a.sav"), err::OK);
+        assert_eq!(delete(&mut device, mem, "/data/b.sav"), err::OK);
+        assert_eq!(fs::read(data.join("a.sav")).unwrap(), b"new a");
+        for (name, was) in [("a.sav", b"old a"), ("b.sav", b"old b")] {
+            let kept: Vec<PathBuf> = fs::read_dir(root.join("saves").join(name)).unwrap().flatten().map(|e| e.path()).collect();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(fs::read(&kept[0]).unwrap(), was);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_rename_puts_the_file_in_the_place_of_the_one_there() {
         let (root, mem) = (storage("rename"), Mem::new());
-        let mut device = FileSystem { root: root.clone(), group_id: 0x3031 };
+        let mut device = FileSystem { root: root.clone(), group_id: 0x3031, backups: None };
         fs::write(root.join("tmp").join("banner.bin"), b"the new picture").unwrap();
         fs::write(root.join("data").join("banner.bin"), b"the old picture").unwrap();
         assert_eq!(rename(&mut device, mem, "/tmp/banner.bin", "/data/banner.bin"), err::OK);
@@ -816,7 +851,7 @@ mod tests {
     #[test]
     fn the_copies_files_are_written_through_are_not_the_games_to_see() {
         let (root, mem) = (storage("hidden"), Mem::new());
-        let mut device = FileSystem { root: root.clone(), group_id: 0x3031 };
+        let mut device = FileSystem { root: root.clone(), group_id: 0x3031, backups: None };
         fs::write(root.join("data").join("save.bin"), b"save").unwrap();
         let _open = StorageFile::open(&root, "/data/save.bin", 2, None).unwrap();
         let copy = copies(&root.join("data")).pop().expect("a copy while it is open");
@@ -852,7 +887,7 @@ mod tests {
     #[test]
     fn a_read_only_file_is_still_replaced_and_a_folder_never_is() {
         let (root, mem) = (storage("readonly"), Mem::new());
-        let mut device = FileSystem { root: root.clone(), group_id: 0x3031 };
+        let mut device = FileSystem { root: root.clone(), group_id: 0x3031, backups: None };
         let target = root.join("data").join("banner.bin");
         fs::write(&target, b"old").unwrap();
         let mut permissions = fs::metadata(&target).unwrap().permissions();
@@ -883,7 +918,7 @@ mod tests {
     #[test]
     fn a_file_open_for_writing_is_neither_deleted_nor_moved_nor_replaced_until_closed() {
         let (root, mem) = (storage("in-use"), Mem::new());
-        let mut device = FileSystem { root: root.clone(), group_id: 0x3031 };
+        let mut device = FileSystem { root: root.clone(), group_id: 0x3031, backups: None };
         let save = root.join("data").join("save.bin");
         fs::write(&save, b"old").unwrap();
         fs::write(root.join("tmp").join("other.bin"), b"other").unwrap();
@@ -933,7 +968,7 @@ mod tests {
         assert!(matches!(read.read(mem, Buf { addr: AT, len: 4 }), Reply::Now(4)));
         drop(read);
         // A folder moved onto a file takes its place, as it did.
-        let mut device = FileSystem { root: root.clone(), group_id: 0x3031 };
+        let mut device = FileSystem { root: root.clone(), group_id: 0x3031, backups: None };
         fs::create_dir_all(root.join("tmp").join("dir")).unwrap();
         fs::write(root.join("data").join("plain.bin"), b"plain").unwrap();
         assert_eq!(rename(&mut device, mem, "/tmp/dir", "/data/plain.bin"), err::OK);

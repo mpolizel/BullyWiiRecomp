@@ -17,6 +17,13 @@ sb4_host::os_hooks!(save_context: orig_fn_804c9c1c, init_context: orig_fn_804c9e
 // callbacks at 0x8A4 and 0x8A0 of its blocks) and a KPAD of eight records to a channel, whose
 // fields come 0x16C0 sooner than in Galaxy's channels of 52.
 sb4_host::pad_hooks!(probe: orig_fn_804dfecc, get_info_async: orig_fn_804e01dc, control_motor: orig_fn_804e03fc);
+sb4_host::speaker_hooks!(
+    control: orig_fn_804e0d68,
+    is_enabled: orig_fn_804e0d24,
+    can_send: orig_fn_804e2540,
+    send: orig_fn_804e25c4,
+    encode: orig_fn_804dca08,
+);
 
 // A gamepad's right stick turns the camera. The game asks how far to turn it here (the settings of
 // its camera, r3, have how at +248: 1 by the remote; and what it does at +132: 1 follows Jimmy,
@@ -162,7 +169,7 @@ static PADS: sb4_host::pad::PadLibrary = sb4_host::pad::PadLibrary {
     remote_idle: Some(0x806e_d2e4),
     // It is played with the remote and Nunchuk.
     nunchuk: true,
-    speaker: None,
+    speaker: Some(sb4_host::pad::Speaker { volume: 0x806e_d342 }),
     wheel: false,
 };
 

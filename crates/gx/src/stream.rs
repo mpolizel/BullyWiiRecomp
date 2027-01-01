@@ -682,9 +682,10 @@ impl CommandStream {
         let ind_cmds: Vec<String> =
             (0..stages as usize).map(|s| self.bp[0x10 + s]).filter(|&c| c != 0).map(|c| format!("{c:06x}")).collect();
         eprintln!(
-            "[gx-trace] draw {topology:?} {index_count} idx | tev {stages} ind {indirect} {ind_cmds:?} | {} | blend {:04x} z {:02x} cull {} alpha {:06x} fog {} zmode {:x} ztex {:x}/{:06x} | proj {} vp {:?}",
+            "[gx-trace] draw {topology:?} {index_count} idx | tev {stages} ind {indirect} {ind_cmds:?} | {} | blend {:04x} const {:03x} z {:02x} cull {} alpha {:06x} fog {} zmode {:x} ztex {:x}/{:06x} | proj {} vp {:?}",
             maps.join(", "),
             self.bp[bp::BLEND_MODE] & 0xFFFF,
+            self.bp[bp::CONSTANT_ALPHA] & 0x1FF,
             self.bp[bp::DEPTH_MODE] & 0x1F,
             gen_mode >> 14 & 3,
             self.bp[0xF3],
@@ -991,6 +992,13 @@ impl CommandStream {
                 markers.push(Marker::Token { value: value as u16, interrupt: true });
             }
             bp::COPY_EXECUTE => self.copy(value, mem),
+            bp::PE_CONTROL => {
+                let was_rgba6 = before & 7 == 1 || before & RGBA6_BELOW != 0;
+                self.bp[register] = match value & 7 {
+                    0 if was_rgba6 => value | RGBA6_BELOW,
+                    _ => value & !RGBA6_BELOW,
+                };
+            }
             bp::TLUT_LOAD => {
                 self.bound = None;
                 let src = (self.bp[bp::TLUT_SOURCE] & 0xFF_FFFF) << 5;
@@ -1065,6 +1073,14 @@ impl CommandStream {
         self.dirty = 0;
     }
 
+    /// Whether the draw writes the framebuffer's alpha by way of its blue: with pixels of 8 bits a
+    /// channel over ones of 6 with alpha, the low 6 bits of blue are the alpha, and an `or` with a
+    /// dark blue puts it there and leaves the colour. (Mario Kart Wii makes the mask of its distant
+    /// blur so, from the depths, by way of a blue fog: taken as blue, a quarter of the sky was lighter.)
+    fn alpha_by_blue(&self) -> bool {
+        self.bp[bp::PE_CONTROL] & RGBA6_BELOW != 0 && self.bp[bp::BLEND_MODE] & 0xF003 == 0x7002
+    }
+
     fn render_state(&self) -> RenderState {
         let f = |reg: usize| f32::from_bits(self.xf[reg]);
         let (tl, br) = (self.bp[bp::SCISSOR_TL], self.bp[bp::SCISSOR_BR]);
@@ -1076,11 +1092,23 @@ impl CommandStream {
         let scissor = Rect { x: left - off_x, y: top - off_y, width: (right - left + 1).max(0), height: (bottom - top + 1).max(0) };
         let (wd, ht, xo, yo) = (f(0x101A), f(0x101B), f(0x101D), f(0x101E));
         let viewport = [xo - wd - off_x as f32, yo + ht - off_y as f32, 2.0 * wd, -2.0 * ht];
+        let by_blue = self.alpha_by_blue();
+        // (The alpha is written where the colour is, and the colour is not.)
+        let writes = self.bp[bp::BLEND_MODE] & 0xFFFF;
+        let constant = self.bp[bp::CONSTANT_ALPHA] >> 8 & 1 != 0;
+        let writes = match writes & 0xF003 {
+            _ if by_blue => writes & !(3 << 3) | (writes >> 3 & 1) << 4,
+            // The operation that keeps what is there, `noop`: the constant alpha is written all the
+            // same, by a plain draw then. (Kirby marks what is in a shadow's volume so; with the
+            // alpha kept too, its shadows were all black.)
+            0x5002 => writes & !(0xF002 | 1 << 3) & !(u32::from(!constant) << 4),
+            _ => writes,
+        };
         RenderState {
-            blend: self.bp[bp::BLEND_MODE] & 0xFFFF | if self.bp[bp::CONSTANT_ALPHA] >> 8 & 1 != 0 { CONSTANT_ALPHA } else { 0 },
+            blend: writes | if constant { CONSTANT_ALPHA } else { 0 },
             depth: self.bp[bp::DEPTH_MODE] & 0x1F,
             cull: (self.bp[bp::GEN_MODE] >> 14 & 3) as u8,
-            has_alpha: self.bp[bp::PE_CONTROL] & 7 == 1,
+            has_alpha: self.bp[bp::PE_CONTROL] & 7 == 1 || by_blue,
             viewport: viewport.map(f32::to_bits),
             scissor,
             depth_from_texture: self.depth_from_texture(),
@@ -1726,6 +1754,10 @@ impl CommandStream {
                 clear_alpha: blend >> 4 & 1 != 0,
                 depth: (depth >> 4 & 1 != 0).then(|| (self.bp[bp::CLEAR_Z] & 0xFF_FFFF) as f32 / 16_777_215.0),
             }));
+            if self.bp[bp::PE_CONTROL] & RGBA6_BELOW != 0 {
+                self.bp[bp::PE_CONTROL] &= !RGBA6_BELOW;
+                self.dirty |= 1 << BLOCK_BP;
+            }
         }
         if to_display {
             self.finish_frame(true, mem);
@@ -1986,6 +2018,10 @@ fn depth_plane([p0, p1, p2]: [[f32; 3]; 3]) -> Option<[f32; 3]> {
     let b = (d2[2] * d1[0] - d1[2] * d2[0]) / across;
     Some([a, b, p0[2] - a * p0[0] - b * p0[1]])
 }
+
+/// In [`bp::PE_CONTROL`], above its 24 bits: pixels are of 8 bits a channel now, over ones written
+/// with 6 bits and alpha and not cleared since. The pixel shader reads it too (uber.wgsl).
+const RGBA6_BELOW: u32 = 1 << 31;
 
 /// `SB4_SKIP_DRAWS=<first>-<last>` (or one number), read once: see `CommandStream::skip_draws`.
 fn skip_draws_from_environment() -> Option<(std::ops::RangeInclusive<usize>, usize)> {
@@ -2522,6 +2558,48 @@ mod tests {
         assert_eq!(342 - offset, 464);
         // Nothing is in the framebuffer either way.
         assert_eq!(wrapped_offset(1100, 0, 100), 1100);
+    }
+
+    #[test]
+    fn a_constant_alpha_is_written_where_the_operation_keeps_what_is_there() {
+        let run = |constant: u32| {
+            let mut gx = CommandStream::new();
+            let frames = collect(&mut gx);
+            let mut s = load_bp(0x41, 0x54BA);
+            s.extend(load_bp(0x42, constant));
+            s.extend(triangle());
+            s.extend(show());
+            gx.write(&s, Mem::new(), &mut Vec::new());
+            let frames = frames.lock().unwrap();
+            the_draws(&frames[0])[0].state.blend
+        };
+        // Alpha alone, by a draw with no operation.
+        assert_eq!(run(0x180) & (CONSTANT_ALPHA | 0xF01B), CONSTANT_ALPHA | 1 << 4);
+        // Nothing at all.
+        assert_eq!(run(0x80) & (CONSTANT_ALPHA | 0xF01B), 0);
+    }
+
+    #[test]
+    fn an_or_with_blue_over_six_bit_pixels_writes_their_alpha() {
+        let run = |before: u32| {
+            let mut gx = CommandStream::new();
+            let frames = collect(&mut gx);
+            let mut s = load_bp(0x43, before);
+            s.extend(triangle());
+            s.extend(load_bp(0x43, 0));
+            s.extend(load_bp(0x41, 0x713E));
+            s.extend(triangle());
+            s.extend(load_bp(0x52, 1 << 14 | 1 << 11));
+            // The next picture, which the copy to the screen has cleared.
+            s.extend(triangle());
+            s.extend(show());
+            gx.write(&s, Mem::new(), &mut Vec::new());
+            let frames = frames.lock().unwrap();
+            let state = |f: usize, d: usize| (the_draws(&frames[f])[d].state.blend >> 3 & 3, the_draws(&frames[f])[d].state.has_alpha);
+            [state(0, 1), state(1, 0)]
+        };
+        assert_eq!(run(1), [(2, true), (3, false)]);
+        assert_eq!(run(0), [(3, false), (3, false)]);
     }
 
     #[test]

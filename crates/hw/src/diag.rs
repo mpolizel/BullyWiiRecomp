@@ -223,6 +223,12 @@ mod crash {
                 record.address
             );
             with_current_cpu(dump_cpu);
+            // SB4_CRASH_MEMORY=<file>: the console's memory as it was, MEM1 then MEM2.
+            if let (Some(file), Some(mem)) = (std::env::var_os("SB4_CRASH_MEMORY"), MEM.get()) {
+                let mut all = mem.read_bytes(0x8000_0000, sb4_runtime::mem::MEM1_SIZE);
+                all.extend(mem.read_bytes(0x9000_0000, sb4_runtime::mem::MEM2_SIZE));
+                let _ = std::fs::write(file, all);
+            }
         }
         CONTINUE_SEARCH
     }

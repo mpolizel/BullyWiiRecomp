@@ -16,6 +16,8 @@
 //!   as `--stick` puts it; `stick 0 0` lets it go.
 //! - `point X Y`: the remote points at X, Y (each from -1 to 1, x right, y down), as `--point`.
 //! - `look X Y`: a gamepad's right stick at X, Y (y up), in games whose camera it turns.
+//! - `player N press BUTTONS [HELD]` and `player N stick X Y`: the same by player N (2 to 4), who is
+//!   there from the first of them on; held for HELD frames, 6 if not said.
 //! - `state`: the game's thread prints its registers, call stack and threads at its next poll
 //!   point (`[diag] guest state on request` in the log), as at `--timeout`; the game goes on.
 //! - `peek ADDRESS [WORDS]`: the game's memory there, in words of 4 bytes (8 if not said).
@@ -46,6 +48,8 @@ enum Command {
     Press { after: u64, bits: u32, held: Option<u64> },
     Stick([f32; 2]),
     Look([f32; 2]),
+    PlayerPress { player: usize, bits: u32, held: u64 },
+    PlayerStick(usize, [f32; 2]),
     Point([f32; 2]),
     /// The next frame written to a file (`SB4_RECORD`).
     Record,
@@ -56,7 +60,7 @@ enum Command {
     Exit,
 }
 
-const USAGE: &str = "frame | shot PATH | press FRAMES BUTTONS [HELD] | stick X Y | point X Y | look X Y | state | peek ADDRESS [WORDS] | dump ADDRESS BYTES PATH | poke ADDRESS WORD | exit";
+const USAGE: &str = "frame | shot PATH | press FRAMES BUTTONS [HELD] | stick X Y | point X Y | look X Y | player N press BUTTONS [HELD] | player N stick X Y | state | peek ADDRESS [WORDS] | dump ADDRESS BYTES PATH | poke ADDRESS WORD | exit";
 
 fn number(text: &str) -> Option<u64> {
     match text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
@@ -91,6 +95,14 @@ fn parse(line: &str) -> Result<Command, String> {
                 "stick" => Command::Stick(at),
                 "look" => Command::Look(at),
                 _ => Command::Point(at),
+            }
+        }
+        ("player", [player, what, rest @ ..]) => {
+            let player = number(player).filter(|n| (2..=4).contains(n)).ok_or_else(bad)? as usize - 1;
+            match (parse(&format!("{} {}", if *what == "press" { "press 0" } else { what }, rest.join(" ")))?, *what) {
+                (Command::Press { bits, held, .. }, "press") => Command::PlayerPress { player, bits, held: held.unwrap_or(6) },
+                (Command::Stick(at), "stick") => Command::PlayerStick(player, at),
+                _ => return Err(bad()),
             }
         }
         ("state", []) => Command::State,
@@ -171,6 +183,19 @@ fn run(line: &str, shown: &Arc<AtomicU64>) {
             sb4_input::scripted_only();
             sb4_input::stick(at);
             eprintln!("ctl: stick at {},{} from frame {now} (the stick and the pointer are the commands' from now on)", at[0], at[1]);
+        }
+        Ok(Command::PlayerPress { player, bits, held }) => {
+            let shown = shown.clone();
+            std::thread::spawn(move || {
+                crate::HOLDERS[player - 1](bits, true);
+                eprintln!("ctl: player {} holds {bits:#x} from frame {now}", player + 1);
+                wait_for(&shown, now + held);
+                crate::HOLDERS[player - 1](bits, false);
+            });
+        }
+        Ok(Command::PlayerStick(player, at)) => {
+            sb4_input::stick_player(player, at);
+            eprintln!("ctl: player {}'s stick at {},{} from frame {now}", player + 1, at[0], at[1]);
         }
         Ok(Command::Look(at)) => {
             sb4_input::hold_look(at);
@@ -329,6 +354,9 @@ mod tests {
         assert_eq!(parse("stick 0 1"), Ok(Command::Stick([0.0, 1.0])));
         assert_eq!(parse("point -0.5 0.25"), Ok(Command::Point([-0.5, 0.25])));
         assert!(parse("stick 2 0").is_err());
+        assert_eq!(parse("player 3 press A 20"), Ok(Command::PlayerPress { player: 2, bits: sb4_input::button::A, held: 20 }));
+        assert_eq!(parse("player 2 stick 1 0"), Ok(Command::PlayerStick(1, [1.0, 0.0])));
+        assert!(parse("player 1 press A").is_err() && parse("player 2 exit").is_err());
         assert_eq!(parse("exit"), Ok(Command::Exit));
         assert_eq!(parse("state"), Ok(Command::State));
         assert_eq!(parse("peek 0x80001000 2"), Ok(Command::Peek { at: 0x8000_1000, words: 2 }));

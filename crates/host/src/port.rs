@@ -4,6 +4,7 @@
 
 use crate::pad::PadLibrary;
 use sb4_hw::GuestOs;
+pub use sb4_look::settings::Offers;
 use sb4_runtime::{GuestFn, Mem};
 use sb4_settings::Settings;
 use std::path::{Path, PathBuf};
@@ -50,12 +51,19 @@ pub trait Port: Sync {
         None
     }
     /// The console's language number for the player's choice; `None` leaves the console's own.
-    fn language(&self, _settings: &Settings) -> Option<u8> {
-        None
+    /// By default as North America's discs have them: English, French and Spanish.
+    fn language(&self, settings: &Settings) -> Option<u8> {
+        self.offers().language.then(|| sb4_settings::Region::NorthAmerica.language(settings.play.language).console_code)
     }
-    /// Where backups of the save go, in the `saves` folder given, and the save's file name.
-    fn save_backups(&self, _saves: &Path) -> Option<(PathBuf, String)> {
-        None
+    /// The settings that do something in this game only where it was made to follow them: the
+    /// menu leaves the others out.
+    fn offers(&self) -> Offers {
+        Offers { language: true, ..Offers::NONE }
+    }
+    /// Where backups of the save go, in the `saves` folder given, and the save's file name (none:
+    /// every save the game has, each in a folder of its name).
+    fn save_backups(&self, saves: &Path) -> Option<(PathBuf, Option<String>)> {
+        Some((saves.to_path_buf(), None))
     }
     /// The picture's own aspect ratio.
     fn native_aspect(&self) -> f64 {
@@ -87,8 +95,6 @@ pub trait Port: Sync {
 
     /// The settings have been read; `shown` will count the frames shown.
     fn start(&self, _settings: &Settings, _shown: &Arc<AtomicU64>) {}
-    /// The sound is about to be opened.
-    fn sound_starts(&self, _settings: &sb4_settings::AudioSettings) {}
     /// The game will be played in a window, from these files.
     fn play_starts(&self, _files: &Path, _settings: &Settings) {}
     /// The window is about to be made.

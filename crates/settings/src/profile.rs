@@ -20,6 +20,15 @@ pub enum Swing {
     EachHand,
 }
 
+/// The Classic Controller's buttons a shake is one of, in the games that take one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClassicButton {
+    /// Up on the D-pad: Mario Kart Wii's trick.
+    Up,
+    /// Rayman's blow. There B is also the button that says yes and jumps, and A does nothing.
+    Y,
+}
+
 /// What the settings know of a game.
 #[derive(Debug)]
 pub struct Profile {
@@ -39,11 +48,26 @@ pub struct Profile {
     pub swing: Swing,
     /// A second player points at the screen and helps (the Galaxies' Co-Star Luma).
     pub co_star: bool,
+    /// How many can play it at once on one console, each with a remote (and Nunchuk) of their
+    /// own: the Controls page offers so many. 1 where the co-star is the only other player.
+    pub players: u8,
+    /// The game takes a Classic Controller as well, and the button of one that does what a shake of the
+    /// remote does (for a key: a gamepad has all of a Classic Controller's own).
+    pub classic: Option<ClassicButton>,
     /// Tilting the remote steers something in the game, so a gamepad can be tilted for it.
     pub tilts: bool,
     /// Rolling the remote is all the right hand does besides its buttons (nothing is pointed
     /// at), so a gamepad's right stick rolls it, with or without motion sensors.
     pub stick_tilts: bool,
+    /// Played with the remote alone, held sideways: the stick is its D-pad, which lies turned
+    /// with it (a push to the right of the screen is its Down).
+    pub sideways: bool,
+    /// How tall the hero stands, in the units of the game's world: what the path tracer takes the
+    /// scale of it from (what is near, how far a roof can be).
+    pub hero: f32,
+    /// The game is seen from the side, its levels cut open to be looked into: what is nearer the
+    /// camera than the hero shades less of what is behind it, path traced.
+    pub from_the_side: bool,
     /// The game's hero has a shadow that the path tracer can drop straight under him.
     pub drop_shadow: bool,
 }
@@ -73,8 +97,13 @@ pub static GALAXY: Profile = Profile {
     keyboard: &[],
     swing: Swing::Together,
     co_star: true,
+    players: 1,
+    classic: None,
     tilts: true,
     stick_tilts: false,
+    sideways: false,
+    hero: 150.0,
+    from_the_side: false,
     drop_shadow: true,
 };
 
@@ -83,7 +112,62 @@ const ONE_AND_TWO: [(Action, Slot, Option<PadButton>); 2] =
     [(Action::One, Slot::Main, Some(PadButton::LeftThumb)), (Action::Two, Slot::Main, Some(PadButton::RightThumb))];
 
 /// A game nobody has described yet.
-pub static PLAIN: Profile = Profile {
+pub static PLAIN: Profile = PLAIN_GAME;
+
+/// Two play Donkey Kong Country Returns, and nobody has said more of it yet.
+pub static DONKEY_KONG: Profile = Profile { codes: &["SF8"], players: 2, hero: 3.5, from_the_side: true, ..PLAIN_GAME };
+
+/// One plays Disney Epic Mickey, and nobody has said more of it yet.
+pub static EPIC_MICKEY: Profile = Profile { codes: &["SEM"], players: 1, hero: 0.9, ..PLAIN_GAME };
+
+/// Mario Kart Wii: its tricks and wheelies are the Classic Controller's D-pad.
+pub static MARIO_KART: Profile = Profile { codes: &["RMC"], classic: Some(ClassicButton::Up), ..PLAIN_GAME };
+
+/// Rayman Origins: a blow is a shake, or the Classic Controller's Y.
+pub static RAYMAN: Profile = Profile { codes: &["SOJ"], classic: Some(ClassicButton::Y), ..PLAIN_GAME };
+
+/// Kirby's Return to Dreamland, played with the remote alone, held sideways.
+pub static KIRBY: Profile = Profile {
+    codes: &["SUK"],
+    does: &[
+        (Action::StickUp, "Up, Enter Door"),
+        (Action::StickDown, "Crouch, Swallow"),
+        (Action::StickLeft, "Move Left"),
+        (Action::StickRight, "Move Right"),
+        (Action::One, "Inhale, Back"),
+        (Action::Two, "Jump, Confirm"),
+        (Action::Plus, "Pause, Join"),
+    ],
+    idle: &[Action::Z, Action::C],
+    gamepad: &[
+        (Action::Two, Slot::Main, Some(PadButton::South)),
+        (Action::Two, Slot::Alt, Some(PadButton::East)),
+        (Action::One, Slot::Main, Some(PadButton::West)),
+        (Action::A, Slot::Main, Some(PadButton::North)),
+        (Action::A, Slot::Alt, None),
+        (Action::B, Slot::Alt, None),
+        (Action::Shake, Slot::Main, Some(PadButton::RightTrigger)),
+        (Action::Shake, Slot::Alt, Some(PadButton::LeftTrigger)),
+        (Action::Z, Slot::Main, None),
+        (Action::C, Slot::Main, None),
+    ],
+    keyboard: &[
+        (Action::Two, Slot::Main, Some(InputBind::Key(Key::Space))),
+        (Action::Two, Slot::Alt, Some(InputBind::Key(Key::Enter))),
+        (Action::One, Slot::Main, Some(InputBind::Mouse(MouseButton::Left))),
+        (Action::One, Slot::Alt, Some(InputBind::Key(Key::Backspace))),
+        (Action::A, Slot::Main, Some(InputBind::Key(Key::KeyQ))),
+        (Action::A, Slot::Alt, None),
+        (Action::B, Slot::Main, Some(InputBind::Key(Key::KeyG))),
+        (Action::B, Slot::Alt, None),
+    ],
+    hero: 1.33,
+    from_the_side: true,
+    sideways: true,
+    ..PLAIN_GAME
+};
+
+const PLAIN_GAME: Profile = Profile {
     codes: &[],
     does: &[],
     idle: &[],
@@ -91,8 +175,13 @@ pub static PLAIN: Profile = Profile {
     keyboard: &[],
     swing: Swing::Together,
     co_star: false,
+    players: 4,
+    classic: None,
     tilts: false,
     stick_tilts: false,
+    sideways: false,
+    hero: 150.0,
+    from_the_side: false,
     drop_shadow: false,
 };
 
@@ -147,8 +236,13 @@ pub static BULLY: Profile = Profile {
     ],
     swing: Swing::EachHand,
     co_star: false,
+    players: 2,
+    classic: None,
     tilts: false,
     stick_tilts: false,
+    sideways: false,
+    hero: 1.6,
+    from_the_side: false,
     drop_shadow: false,
 };
 
@@ -184,12 +278,17 @@ pub static NEW_BROS: Profile = Profile {
     keyboard: &[],
     swing: Swing::UpAndDown,
     co_star: false,
+    players: 4,
+    classic: None,
     tilts: true,
     stick_tilts: true,
+    sideways: false,
+    hero: 150.0,
+    from_the_side: false,
     drop_shadow: false,
 };
 
-static DESCRIBED: [&Profile; 3] = [&GALAXY, &BULLY, &NEW_BROS];
+static DESCRIBED: [&Profile; 8] = [&GALAXY, &BULLY, &NEW_BROS, &KIRBY, &DONKEY_KONG, &EPIC_MICKEY, &MARIO_KART, &RAYMAN];
 
 impl Profile {
     /// What is known of the game whose disc's code is `game_id` ("RB7E54").
@@ -248,7 +347,7 @@ mod tests {
 
     #[test]
     fn a_game_is_known_by_its_disc_code() {
-        for (id, want) in [("RMGE01", &GALAXY), ("SB4P01", &GALAXY), ("RB7E54", &BULLY), ("SMNE01", &NEW_BROS), ("SUKE01", &PLAIN), ("", &PLAIN)] {
+        for (id, want) in [("RMGE01", &GALAXY), ("SB4P01", &GALAXY), ("RB7E54", &BULLY), ("SMNE01", &NEW_BROS), ("SUKE01", &KIRBY), ("", &PLAIN)] {
             assert!(std::ptr::eq(Profile::of(id), want), "{id}");
         }
     }

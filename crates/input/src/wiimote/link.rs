@@ -73,8 +73,8 @@ static ONE: Mutex<()> = Mutex::new(());
 /// What the thread and the input host share.
 struct Shared {
     config: Config,
-    /// The second player has a remote too.
-    second: bool,
+    /// How many remotes there are players for.
+    wanted: usize,
     sessions: [Option<Session>; REMOTES],
     motors: [bool; REMOTES],
     /// When the input host last read a remote.
@@ -104,7 +104,7 @@ impl Remotes {
     pub fn start() -> Remotes {
         let shared = Arc::new(Mutex::new(Shared {
             config: Config::default(),
-            second: false,
+            wanted: 1,
             sessions: [const { None }; REMOTES],
             motors: [false; REMOTES],
             taken: Instant::now(),
@@ -120,10 +120,10 @@ impl Remotes {
         Remotes { shared }
     }
 
-    /// What the player has chosen for the pointer, and whether the second player has a remote.
-    pub fn configure(&self, config: Config, second: bool) {
+    /// What the player has chosen for the pointer, and how many remotes there are players for.
+    pub fn configure(&self, config: Config, wanted: usize) {
         let mut shared = lock(&self.shared);
-        (shared.config, shared.second) = (config, second);
+        (shared.config, shared.wanted) = (config, wanted.min(REMOTES));
     }
 
     /// What remote `slot` (0 the first player's) holds and has done since it was last read;
@@ -495,10 +495,10 @@ fn run(shared: &Mutex<Shared>) {
         set_reading(open.iter().any(|remote| remote.read));
         let (stop, wanted) = {
             let shared = lock(shared);
-            (shared.stop, 1 + shared.second as usize)
+            (shared.stop, shared.wanted)
         };
-        // Let go of every remote at the end, and of the second player's when that player has
-        // none any more.
+        // Let go of every remote at the end, and of those there is no player for
+        // any more.
         let mut kept = Vec::new();
         for remote in open.drain(..) {
             if stop || remote.slot >= wanted {

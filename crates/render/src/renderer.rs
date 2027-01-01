@@ -604,6 +604,9 @@ enum Part {
     /// comes after: the interface draws some of its parts, with depth, over a depth the game
     /// writes anew with a flat draw first (`Fills`).
     Deep,
+    /// The same, in a part of the depth range in front of all the picture's draws (see [`slice`]):
+    /// it is over the picture wherever it is, and held against the interface's own depth alone.
+    Front,
     /// A draw that [`mark_interface`] takes for the interface but that cannot be drawn later.
     Marked,
     /// Any other draw, or a clear of colour: it is part of the picture.
@@ -637,7 +640,8 @@ struct Split {
 /// depth alone and clears of it may be among them), with nothing marked as the interface before
 /// it, and nothing after its first draw takes the framebuffer: a copy of it (the pixels the game
 /// asked for before a command, `peeks`, are such a read) would be of a picture without its
-/// interface. Draws held against depth need the run to write all of it first. `plain`: the
+/// interface. Draws held against depth need the run to write all of it first, or to be in front of all that is
+/// not the interface's ([`Part::Front`]: Mario Kart's texts). `plain`: the
 /// display copy leaves the picture as it is, so that the interface goes over it afterwards just
 /// the same.
 fn split_run(parts: &[Part], peeks: &[usize], plain: bool) -> Option<Split> {
@@ -645,7 +649,7 @@ fn split_run(parts: &[Part], peeks: &[usize], plain: bool) -> Option<Split> {
     let (mut start, mut first) = (None, None);
     for (i, &part) in parts[..shown].iter().enumerate().rev() {
         match part {
-            Part::Interface | Part::Deep => (start, first) = (Some(i), Some(i)),
+            Part::Interface | Part::Deep | Part::Front => (start, first) = (Some(i), Some(i)),
             Part::Depth | Part::Fills => start = Some(i),
             Part::Nothing => {}
             _ => break,
@@ -653,7 +657,7 @@ fn split_run(parts: &[Part], peeks: &[usize], plain: bool) -> Option<Split> {
     }
     let (start, first) = start.zip(first).filter(|_| plain)?;
     // (Nothing marked before the run: it would be drawn with the picture, and marked as its own.)
-    let marked_before = parts[..first].iter().any(|p| matches!(p, Part::Interface | Part::Deep | Part::Marked));
+    let marked_before = parts[..first].iter().any(|p| matches!(p, Part::Interface | Part::Deep | Part::Front | Part::Marked));
     let taken_after = parts[first..].contains(&Part::Takes) || peeks.iter().any(|&at| at > first);
     // The depth each deep draw is held against is one the run wrote before it, over all the picture.
     let mut filled = false;
@@ -662,7 +666,7 @@ fn split_run(parts: &[Part], peeks: &[usize], plain: bool) -> Option<Split> {
         match part {
             Part::Fills => filled = true,
             Part::Deep if !filled => return None,
-            Part::Deep => deep = true,
+            Part::Deep | Part::Front => deep = true,
             _ => {}
         }
     }
@@ -719,6 +723,38 @@ fn texture_draws(frame: &Frame, shown: Option<Rect>) -> Vec<bool> {
     made
 }
 
+/// What of the framebuffer a copy takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Taken {
+    /// The picture shown, or most of it.
+    Picture,
+    /// Less than three quarters of it.
+    Part,
+    /// Nothing of it.
+    Beside,
+}
+
+/// What of the framebuffer a copy of `from` takes, where `shown` is the picture.
+fn taken(from: Rect, shown: Rect) -> Taken {
+    match () {
+        _ if from.x >= shown.x + shown.width || from.y >= shown.y + shown.height || from.x + from.width <= shown.x || from.y + from.height <= shown.y => Taken::Beside,
+        _ if from.width * from.height * 4 < shown.width * shown.height * 3 => Taken::Part,
+        _ => Taken::Picture,
+    }
+}
+
+/// The framebuffer copies `frame` makes: those of pieces beside the picture shown, which are small
+/// textures the game painted there, and the others.
+fn copies_made(frame: &Frame) -> (FastSet<u64>, FastSet<u64>) {
+    let shown = frame.commands.iter().find_map(|c| if let Command::Present { source, .. } = c { Some(*source) } else { None });
+    let (mut painted, mut others) = (FastSet::default(), FastSet::default());
+    for command in &frame.commands {
+        let Command::CopyToTexture(copy) = command else { continue };
+        if shown.is_some_and(|shown| taken(copy.source, shown) == Taken::Beside) { painted.insert(copy.id) } else { others.insert(copy.id) };
+    }
+    (painted, others)
+}
+
 /// Whether a draw's triangles cover all of the picture `source`: its viewport and scissor are
 /// over the picture, and its triangles over the viewport. (What it writes there, and whether its
 /// alpha test leaves holes, is the caller's to ask; and which way its triangles face, where it
@@ -734,20 +770,38 @@ pub(crate) fn covers_picture(frame: &Frame, draw: &Draw, source: Rect) -> bool {
     covers(x, w, source.x, source.width) && covers(y, h, source.y, source.height) && scissor && pane_share(frame, draw) > 0.999
 }
 
+/// The part of the depth range a draw's viewport has, nearest and farthest, in the console's depths:
+/// what it draws is nowhere else. None where the draw gives its own depth, or it cannot be said.
+fn slice(frame: &Frame, draw: &Draw) -> Option<(f32, f32)> {
+    let register = |at: u32| frame.consts.get((draw.blocks.xf_regs + at) as usize).map(|&w| f32::from_bits(w));
+    let (range, far) = (register(0x1C)?, register(0x1F)?);
+    (!draw.state.depth_from_texture && range > 0.0 && far.is_finite()).then_some((far - range, far))
+}
+
 /// The commands of `frame` as [`split_run`] sees them, `hud` having how each marks as interface.
 fn interface_parts(frame: &Frame, hud: &[u8]) -> Vec<Part> {
     let source = frame.commands.iter().find_map(|c| if let Command::Present { source, .. } = c { Some(*source) } else { None });
+    // The nearest that anything but the interface can have written to depth so far.
+    let mut nearest = f32::INFINITY;
     let parts = frame.commands.iter().enumerate().map(|(i, command)| match command {
         Command::Present { .. } => Part::Shown,
         Command::CopyToTexture(_) | Command::ReadCopy(_) => Part::Takes,
-        Command::Clear(clear) if clear.clear_color || clear.clear_alpha => Part::Picture,
-        Command::Clear(_) => Part::Nothing,
+        Command::Clear(clear) => {
+            nearest = nearest.min(clear.depth.map_or(f32::INFINITY, |depth| depth * 16_777_216.0));
+            if clear.clear_color || clear.clear_alpha { Part::Picture } else { Part::Nothing }
+        }
         Command::Draw(draw) => {
             let s = &draw.state;
             let marked = hud.get(i).is_some_and(|&kind| kind != 0);
             let writes_depth = s.depth & 1 != 0 && s.depth >> 4 & 1 != 0;
             // Held against no depth: the test is off, or always passes and writes nothing.
             let free = s.depth & 1 == 0 || (s.depth >> 1 & 7 == 7 && !writes_depth);
+            let slice = slice(frame, draw);
+            if writes_depth && !marked {
+                nearest = nearest.min(slice.map_or(f32::NEG_INFINITY, |(near, _)| near));
+            }
+            // (Passing where it is nearer, or as near.)
+            let in_front = matches!(s.depth >> 1 & 7, 1 | 3) && slice.is_some_and(|(_, far)| far < nearest);
             match () {
                 _ if s.blend >> 3 & 3 == 0 && writes_depth => match source {
                     Some(source) if fills_picture(frame, draw, source) => Part::Fills,
@@ -756,6 +810,7 @@ fn interface_parts(frame: &Frame, hud: &[u8]) -> Vec<Part> {
                 _ if s.blend >> 3 & 3 == 0 => Part::Nothing,
                 _ if marked && s.depth_from_texture => Part::Marked,
                 _ if marked && free => Part::Interface,
+                _ if marked && in_front => Part::Front,
                 _ if marked => Part::Deep,
                 _ => Part::Picture,
             }
@@ -1471,6 +1526,20 @@ fn shadow_darkening(state: &RenderState) -> bool {
     b & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7, b >> 5 & 7) == (6, 7) && z & 1 == 0 && z >> 4 & 1 == 0
 }
 
+/// The other way a game lays its shadows (Kirby's Return to Dream Land): a volume's near faces write
+/// a constant into the framebuffer's alpha and its far faces nothing at all, both tested against depth,
+/// so that what stands in it is marked; then [`darkens_marked`] draws the volume once more.
+fn marks_volume(state: &RenderState) -> bool {
+    let (b, z) = (state.blend, state.depth);
+    b & 1 == 0 && b >> 3 & 3 == 2 && b & CONSTANT_ALPHA != 0 && z & 1 != 0 && z >> 4 & 1 == 0
+}
+
+/// Whether a draw darkens what is marked in the volume it draws (see [`marks_volume`]).
+fn darkens_marked(state: &RenderState) -> bool {
+    let (b, z) = (state.blend, state.depth);
+    b & 1 != 0 && b >> 3 & 1 != 0 && b >> 11 & 1 == 0 && (b >> 8 & 7, b >> 5 & 7) == (6, 7) && z & 1 != 0 && z >> 4 & 1 == 0
+}
+
 /// Whether a draw darkens what is seen by a copy of the framebuffer's alpha (see [`Shading::Copy`]):
 /// its colour blended by its alpha, which it takes from the copy, over all of it (tested against
 /// depth not at all, or always passing), with no depth written. The other way the game lays its
@@ -1545,6 +1614,7 @@ fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>,
     let mut shadows = Vec::new();
     let mut volumes = Vec::new();
     let mut any = false;
+    let mut marked = Vec::new();
     let mut cut = None;
     // The draws that were taken for a shadow by a copy (see above).
     let mut by_copy: Vec<usize> = Vec::new();
@@ -1561,7 +1631,15 @@ fn game_shadows<'a>(commands: impl Iterator<Item = Shading<'a>>) -> (Vec<usize>,
                 continue;
             }
         };
-        if shadow_volume(s) {
+        if marks_volume(s) {
+            marked.push(i);
+            continue;
+        }
+        let marks = std::mem::take(&mut marked);
+        if !marks.is_empty() && darkens_marked(s) {
+            shadows.extend(marks);
+            shadows.push(i);
+        } else if shadow_volume(s) {
             volumes.push(i);
             any = true;
         } else if cuts_by_alpha(s) {
@@ -2433,7 +2511,7 @@ struct UiTarget {
     scale: [f32; 2],
 }
 
-/// `SB4_UI_SPLIT=off`: the interface is drawn into the render target with the scene as it was
+/// `SB4_UI_SPLIT=log` says every 30 frames which draws that is. `SB4_UI_SPLIT=off`: the interface is drawn into the render target with the scene as it was
 /// (development aid, to compare; read once).
 fn split_off() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2917,6 +2995,8 @@ pub struct Renderer {
     samplers: FastMap<(u32, bool, HdShown, bool, u32), vk::Sampler>,
     /// The textures that are framebuffer copies (until a texture of the game's takes the id).
     copies: FastSet<u64>,
+    /// Those of them last made of a piece of the framebuffer, not of the picture (see [`taken`]).
+    pieces: FastMap<u64, Taken>,
     /// The picture each was last made in, and the one being drawn (see [`painted_once`]).
     copied_in: FastMap<u64, u64>,
     picture_now: u64,
@@ -4482,6 +4562,7 @@ impl Renderer {
             copy,
             samplers: FastMap::default(),
             copies: FastSet::default(),
+            pieces: FastMap::default(),
             copied_in: FastMap::default(),
             picture_now: 0,
             textures: FastMap::default(),
@@ -4866,7 +4947,20 @@ impl Renderer {
         }
         let extent = self.picture_extent()?;
         let at: Vec<usize> = peeks.iter().map(|peek| peek.at as usize).collect();
-        let split = split_run(&interface_parts(frame, hud), &at, plain)?;
+        let parts = interface_parts(frame, hud);
+        let split = split_run(&parts, &at, plain);
+        if std::env::var("SB4_UI_SPLIT").as_deref() == Ok("log") && frame.number.is_multiple_of(30) {
+            // Runs of the same part, from the first that is not the world's.
+            let runs: Vec<String> = parts[..=shown].chunk_by(|a, b| a == b).map(|run| format!("{:?} {}", run[0], run.len())).collect();
+            // The last of the picture's draws: what it is that the interface before it waits for.
+            if let Some(Command::Draw(last)) = parts[..shown].iter().rposition(|&p| p == Part::Picture).map(|at| &frame.commands[at]) {
+                let textures: Vec<String> = last.textures.iter().filter(|t| t.id != 0).map(|t| format!("{:x}{}{}", t.id, if self.copies.contains(&t.id) { " copy" } else { "" }, if self.a_texture(t.id) { " painted" } else { "" })).collect();
+                let state = &last.state;
+                eprintln!("[render] the picture's last draw: blend {:x} depth {:x} projection {:?} textures {textures:?}", state.blend, state.depth, frame.consts.get(last.blocks.xf_regs as usize + 0x26));
+            }
+            eprintln!("[render] frame {}: interface apart {split:?}, plain {plain}, peeks {at:?}: {}", frame.number, runs[runs.len().saturating_sub(40)..].join(", "));
+        }
+        let split = split?;
         // (The marks of the interface, in a buffer made for the sizes there were: HDR.)
         if !self.cover.is_empty() && self.cover_words < cover_words(extent) {
             return None;
@@ -5106,6 +5200,18 @@ impl Renderer {
         Ok(Some((image, vk::Rect2D { offset: vk::Offset2D::default(), extent }, tag)))
     }
 
+    /// Whether a framebuffer copy of an earlier picture's is a texture the game painted, not a
+    /// picture of the world: of a piece beside the picture, or of part of it and long ago.
+    /// (Mario Kart paints a course's map so, as its race begins: taken for a picture of the
+    /// world, it kept the clock and all the interface in the scene.)
+    fn a_texture(&self, id: u64) -> bool {
+        match self.pieces.get(&id) {
+            Some(Taken::Beside) => true,
+            Some(Taken::Part) => painted_once(self.copied_in.get(&id).copied(), self.picture_now),
+            _ => false,
+        }
+    }
+
     /// HDR: which of a frame's commands draw the game's interface, and how ([`hud_kind`], and
     /// [`PANE`]); and for each picture shown, 1 where the game drew no world for it (all of it is interface).
     ///
@@ -5126,8 +5232,9 @@ impl Renderer {
     /// the interface on its panel).
     fn interface_kinds(&self, frame: &Frame, blocks: Option<&[Blocks]>, blended: Option<&dyn Blend>) -> Vec<u8> {
         let consts = &frame.consts;
-        // The framebuffer copies the frame makes, as the draws after them read them.
-        let copied: FastSet<u64> = frame.commands.iter().filter_map(|c| if let Command::CopyToTexture(copy) = c { Some(copy.id) } else { None }).collect();
+        // The framebuffer copies the frame makes, as the draws after them read them: of the picture,
+        // and what the game painted beside it.
+        let (painted, copied) = copies_made(frame);
         let seen = frame.commands.iter().enumerate().map(|(i, command)| match command {
             Command::Present { .. } => Seen::Shown,
             Command::Draw(draw) if draw.state.blend >> 3 & 1 != 0 => {
@@ -5139,7 +5246,7 @@ impl Renderer {
                 };
                 match () {
                     _ if projection == Some(0) => Seen::World,
-                    _ if draw.textures.iter().any(|t| t.id != 0 && (self.copies.contains(&t.id) || copied.contains(&t.id))) => Seen::Copy,
+                    _ if draw.textures.iter().any(|t| t.id != 0 && (copied.contains(&t.id) || self.copies.contains(&t.id) && !painted.contains(&t.id) && !self.a_texture(t.id))) => Seen::Copy,
                     _ => match hud_kind(draw.state.blend) {
                         kind if kind != 0 && is_pane(frame, draw) => Seen::Flat(kind | PANE),
                         kind => Seen::Flat(kind),
@@ -6035,6 +6142,7 @@ impl Renderer {
             // The id now holds the original again, to be sampled as one until a copy replaces it.
             self.unshow_hd(up.id);
             self.copies.remove(&up.id);
+            self.pieces.remove(&up.id);
             match up.content {
                 Some(key) => self.texture_keys.insert(up.id, key),
                 None => self.texture_keys.remove(&up.id),
@@ -6934,6 +7042,7 @@ impl Renderer {
                 self.hd_pending.remove(id);
                 self.unshow_hd(*id);
                 self.copies.remove(id);
+                self.pieces.remove(id);
                 self.copied_in.remove(id);
                 self.painted_mips.remove(id);
                 self.painted_levels.remove(id);
@@ -8780,6 +8889,10 @@ impl Renderer {
         // spare, for drawings of the frame again to read until they copy, and the copy goes into
         // the old spare.
         self.copies.insert(copy.id);
+        match self.shown_part.map_or(Taken::Picture, |shown| taken(copy.source, shown)) {
+            Taken::Picture => self.pieces.remove(&copy.id),
+            part => self.pieces.insert(copy.id, part),
+        };
         // (An eye's pass goes by the eye's own account, and keeps a spare only where a flat draw
         // of the frame reads one: see `copy_shown`.)
         let first = if self.eye_pass {
@@ -9800,6 +9913,8 @@ impl Renderer {
                 let options = trace::Options {
                     bounces: u32::from(self.settings.path_tracing.bounces.clamp(1, 4)),
                     paths,
+                    world: env_f32("SB4_PT_HERO", sb4_settings::profile().hero) / 150.0,
+                    from_the_side: sb4_settings::profile().from_the_side,
                     // (The game's denoiser fills in the light from around between the pixels traced.)
                     rate: if denoise { rate } else { 1 },
                     debug,
@@ -10469,7 +10584,9 @@ impl Renderer {
         if counts[trace::ONE_SIDED] + counts[trace::TWO_SIDED] + counts[trace::CUT_OFF] == 0 {
             return Ok(None);
         }
-        for &i in shadows.iter().chain(&mirrors) {
+        // (With no light to cast any, a level lit in its colours alone keeps the game's own.)
+        let hidden: &[usize] = if light_record == trace::NO_RECORD { &[] } else { &shadows };
+        for &i in hidden.iter().chain(&mirrors) {
             traced[i] = Traced::Hidden;
         }
         // Mario's own as he is in the air: drawn, as far as his shadow has gone over to them.
@@ -10509,7 +10626,7 @@ impl Renderer {
         }
         // Development aid: what was found, now and then.
         static FOUND: AtomicU32 = AtomicU32::new(0);
-        if std::env::var_os("SB4_PT_LOG").is_some() && FOUND.fetch_add(1, Ordering::Relaxed) % 300 == 0 {
+        if std::env::var_os("SB4_PT_LOG").is_some() && FOUND.fetch_add(1, Ordering::Relaxed).is_multiple_of(301) {
             let draws = frame.commands.iter().filter(|c| matches!(c, Command::Draw(_))).count();
             let lit = traced.iter().filter(|t| matches!(t, Traced::Lit { .. })).count();
             let others = found.iter().filter(|x| x.2 != main).count();
@@ -11786,6 +11903,11 @@ mod tests {
         // The line drawn between a shadow's volumes and the darkenings: they are not drawn.
         let between = [&yoshi[..3], &yoshi[5..], &yoshi[3..5]].concat();
         assert_eq!(found(&between), [219, 220]);
+        // Kirby's: what stands in the volume marked by a constant alpha, and darkened by it.
+        let kirby = states(&[(1, 0x104B0, 0x7), (2, 0x104B0, 0x7), (3, 0x36F9, 0x7), (4, 0x104B0, 0x7), (5, 0x104B0, 0x7), (6, 0x36F9, 0x7)]);
+        assert_eq!(found(&kirby), [1, 2, 3, 4, 5, 6]);
+        // (A draw blended so with nothing marked before it is none.)
+        assert_eq!(found(&kirby[2..3]), [] as [usize; 0]);
         // Island Fleet's: the volumes of a Luma's round shadow (tested the other way), words
         // written to alpha, its alpha multiplied by itself, then another shadow and the
         // darkenings: one shadow-making, all of it hidden but the words written.
@@ -12480,6 +12602,12 @@ mod tests {
         assert_eq!(at(&[P, I, E, S]), None);
         assert_eq!(at(&[P, Z, I, E, S]), None);
         assert_eq!(at(&[P, E, F, I, S]), None);
+        // Draws in front of all the picture's need no depth of it, but are held to each other's.
+        use Part::Front as O;
+        assert_eq!(at(&[P, I, O, O, S]), deep(1, 1, 4));
+        assert_eq!(at(&[P, O, Z, I, O, S]), deep(1, 1, 5));
+        assert_eq!(at(&[P, O, E, S]), None);
+        assert_eq!(at(&[P, O, P, O, S]), None);
         // Depth written and not used goes on being the picture's.
         assert_eq!(at(&[P, F, Z, I, S]), Some(Split { start: 1, first: 3, shown: 4, deep: false }));
     }
@@ -12525,6 +12653,16 @@ mod tests {
         let of_textures = |shown| texture_draws(&frame, shown).iter().enumerate().filter(|(_, t)| **t).map(|(i, _)| i).collect::<Vec<_>>();
         // (A copy of the whole picture is a picture: it is shifted as the rest is.)
         assert_eq!(of_textures(Some(picture)), [0, 4]);
+        // What is copied from beside the picture is a texture; from the picture, a picture.
+        let present = Command::Present { source: picture, filter: CopyFilter::default(), gamma: 1.0 };
+        for (from, painted) in [(below, true), (corner, false), (picture, false)] {
+            let mut frame = Frame::default();
+            frame.commands = vec![copy(from), present.clone()];
+            let (beside, others) = copies_made(&frame);
+            assert_eq!((beside.contains(&(COPY_ID | 1)), others.contains(&(COPY_ID | 1))), (painted, !painted));
+        }
+        // (Mario Kart's map of a course, and half a picture: parts of one. A frozen picture is whole.)
+        assert_eq!([rect(0, 0, 440, 440), rect(0, 0, 320, 456), picture, below].map(|from| taken(from, rect(0, 0, 608, 456))), [Taken::Part, Taken::Part, Taken::Picture, Taken::Beside]);
         // (Before anything was shown, only what is cleared away again is known to be one.)
         assert_eq!(of_textures(None), [0]);
     }
@@ -12586,6 +12724,24 @@ mod tests {
         use Part::*;
         let hud = [2, 2, 2, 2, 2, 0, 0, 0, 0, 0, 0, 1];
         assert_eq!(interface_parts(&frame, &hud), [Interface, Interface, Deep, Deep, Marked, Picture, Depth, Nothing, Nothing, Picture, Takes, Shown]);
+        // Held against depth, but in a part of its range in front of the world's (Mario Kart's texts).
+        let slices = |world: [f32; 2], text: [f32; 2], func: u32| {
+            let mut frame = Frame::default();
+            frame.consts = vec![0; 0x100];
+            for (at, [near, far]) in [(0, world), (0x80, text)] {
+                (frame.consts[at + 0x1C], frame.consts[at + 0x1F]) = ((far - near).to_bits(), far.to_bits());
+            }
+            let writes = 1 | func << 1 | 1 << 4;
+            frame.commands = vec![draw(over, 1 | 3 << 1 | 1 << 4, false), draw(over, writes, false), draw(over, writes, false)];
+            for command in &mut frame.commands[1..] {
+                let Command::Draw(draw) = command else { continue };
+                draw.blocks.xf_regs = 0x80;
+            }
+            interface_parts(&frame, &[0, 2, 2])
+        };
+        assert_eq!(slices([2e6, 16e6], [1e5, 1e6], 3), [Picture, Front, Front]);
+        assert_eq!(slices([2e6, 16e6], [1e5, 3e6], 3), [Picture, Deep, Deep]);
+        assert_eq!(slices([2e6, 16e6], [1e5, 1e6], 6), [Picture, Deep, Deep]);
         // Not marked as the interface (a draw in the world), it is the picture's.
         assert_eq!(interface_parts(&frame, &[0; 12])[..2], [Picture, Picture]);
     }

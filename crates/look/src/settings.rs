@@ -37,6 +37,38 @@ pub static ENGINE_WIDENS: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 /// offers the choice.
 pub static INTRO_SKIPPABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The settings that do something only in a game made to follow them. The pages leave out those
+/// the game does not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Offers {
+    /// The disc has more than one language, and the game takes the console's.
+    pub language: bool,
+    pub text_speed: bool,
+    pub discord: bool,
+    /// The game's music and its effects have a volume each.
+    pub sound_classes: bool,
+    /// The game has this launcher, with its music.
+    pub launcher: bool,
+}
+
+impl Offers {
+    pub const NONE: Self = Self { language: false, text_speed: false, discord: false, sound_classes: false, launcher: false };
+    /// Super Mario Galaxy 2's, whose launcher this was.
+    pub const ALL: Self = Self { language: true, text_speed: true, discord: true, sound_classes: true, launcher: true };
+}
+
+static OFFERS: std::sync::RwLock<Offers> = std::sync::RwLock::new(Offers::ALL);
+
+/// Says what the game that runs offers.
+pub fn set_offers(offers: Offers) {
+    *OFFERS.write().unwrap_or_else(|e| e.into_inner()) = offers;
+}
+
+/// What the game that runs offers (Galaxy 2's until [`set_offers`]).
+pub fn offers() -> Offers {
+    *OFFERS.read().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Height of the launcher window's title strip at scale 1. The game's settings menu leaves
 /// the same room at the top, so its pages are laid out as the launcher's are.
 pub const TITLE_STRIP: f32 = 38.0;
@@ -221,7 +253,7 @@ pub enum WiiRemotes {
     /// They cannot be read, and why.
     Unreadable(String),
     /// Each player's remote, where there is one.
-    Read([Option<WiiRemote>; 2]),
+    Read([Option<WiiRemote>; 4]),
 }
 
 /// One real Wii Remote that is being read.
@@ -2003,28 +2035,30 @@ impl Pages<'_> {
             percent,
             true,
         );
-        page::slider_row(
-            ui,
-            cx,
-            rows,
-            "Music volume",
-            "vol_music",
-            &mut audio.music_volume,
-            volume,
-            percent,
-            true,
-        );
-        page::slider_row(
-            ui,
-            cx,
-            rows,
-            "Effects volume",
-            "vol_effects",
-            &mut audio.effects_volume,
-            volume,
-            percent,
-            true,
-        );
+        if offers().sound_classes {
+            page::slider_row(
+                ui,
+                cx,
+                rows,
+                "Music volume",
+                "vol_music",
+                &mut audio.music_volume,
+                volume,
+                percent,
+                true,
+            );
+            page::slider_row(
+                ui,
+                cx,
+                rows,
+                "Effects volume",
+                "vol_effects",
+                &mut audio.effects_volume,
+                volume,
+                percent,
+                true,
+            );
+        }
         // The launcher's alone: in the game its own sound is the test, every volume acting
         // on it at once.
         if host.running.is_none() {
@@ -2108,17 +2142,19 @@ impl Pages<'_> {
         let now = &self.settings.audio;
         host.next_start(ui, cx, rows, |r| r.audio.speakers != now.speakers, "The speakers change the next time the game starts.");
 
-        rows.space(8.0);
-        rows.heading(ui, cx, "Launcher");
-        let mut on = !self.settings.launcher.mute_music;
-        page::switch_row(ui, cx, rows, "Launcher music", "launcher_music", &mut on);
-        self.settings.launcher.mute_music = !on;
-        rows.note(
-            ui,
-            cx,
-            "Pick the track on the Music screen.",
-            color::FAINT(),
-        );
+        if offers().launcher {
+            rows.space(8.0);
+            rows.heading(ui, cx, "Launcher");
+            let mut on = !self.settings.launcher.mute_music;
+            page::switch_row(ui, cx, rows, "Launcher music", "launcher_music", &mut on);
+            self.settings.launcher.mute_music = !on;
+            rows.note(
+                ui,
+                cx,
+                "Pick the track on the Music screen.",
+                color::FAINT(),
+            );
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2241,6 +2277,12 @@ impl Pages<'_> {
                         Some(second) => rows.note(ui, cx, &format!("Second Wii Remote connected, battery {} of 4.", second.battery), color::DIM()),
                     }
                 }
+                if self.settings.input.players > 1 {
+                    let more = remotes[1..].iter().flatten().count();
+                    if more > 0 {
+                        rows.note(ui, cx, &format!("Wii Remotes connected: {}.", more + remotes[0].is_some() as usize), color::DIM());
+                    }
+                }
             }
         }
         page::slider_row(
@@ -2275,6 +2317,28 @@ impl Pages<'_> {
                 CoStar::Gamepad => "The second gamepad: a stick points, A or the right trigger holds and grabs, B or the left trigger shoots, X or Y spins.",
                 CoStar::Headset => "The second player wears the headset: the right controller points, its lower button holds and grabs, its trigger shoots, its upper button or a swing spins. Player 1 plays on the computer's screen.",
                 CoStar::WiiRemote => "The second Wii Remote, as on the console: it points, A holds and grabs, B shoots, a shake spins. Switch on Wii Remote above.",
+            };
+            rows.note(ui, cx, note, color::DIM());
+            rows.space(8.0);
+        }
+
+        // A game several can play: how many do, each with a gamepad or a Wii Remote.
+        let most = sb4_settings::profile().players;
+        if most > 1 {
+            rows.heading(ui, cx, "Players");
+            let labels = &["1", "2", "3", "4"][..usize::from(most.min(4))];
+            let current = usize::from(self.settings.input.players.clamp(1, most)) - 1;
+            if let Some(i) = page::choice_row(ui, cx, rows, "Players on this computer", "players", labels, Some(current), true) {
+                self.settings.input.players = i as u8 + 1;
+            }
+            let several = self.settings.input.players > 1;
+            if several {
+                page::switch_row(ui, cx, rows, "Player 1 on the keyboard alone", "first_on_keyboard", &mut self.settings.input.first_on_keyboard);
+            }
+            let note = match (several, self.settings.input.first_on_keyboard) {
+                (false, _) => "With one player, every gamepad plays the same Wii Remote.",
+                (true, false) => "Each gamepad or Wii Remote is a player of its own, in the order they connect. Player 1 can use the keyboard and mouse as well.",
+                (true, true) => "The keyboard and mouse are player 1. Each gamepad or Wii Remote is one of the others, in the order they connect.",
             };
             rows.note(ui, cx, note, color::DIM());
             rows.space(8.0);
@@ -2373,6 +2437,12 @@ impl Pages<'_> {
         }
         if host.wheel {
             page::switch_row(ui, cx, rows, "Hold the Wii Remote sideways (wheel)", "held_sideways", &mut input.held_sideways);
+        }
+        if sb4_settings::profile().classic.is_some() {
+            page::switch_row(ui, cx, rows, "Gamepads are Classic Controllers", "classic_controller", &mut input.classic_controller);
+            if input.classic_controller {
+                rows.note(ui, cx, "The game sees a Classic Controller, button for button: the gamepad's own buttons below do not count.", color::DIM());
+            }
         }
         rows.note(
             ui,

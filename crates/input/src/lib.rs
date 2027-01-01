@@ -77,6 +77,71 @@ pub struct Remote {
     /// records the game reads then carry that remote's own acceleration, so its shakes and
     /// tilts are the player's, and `shake` and `lean` only add to them.
     pub real: Option<wiimote::Real>,
+    /// A Classic Controller is plugged into the remote, and held so ([`as_classic`]): the
+    /// player's gamepad, in the games that take one, while the settings make it one.
+    pub classic: Option<kpad::Classic>,
+}
+
+/// `remote` with a Classic Controller plugged into it, which does what the remote and its Nunchuk
+/// do (`pad`, or the keyboard with none): the gamepad's buttons by where they are on it, the sticks,
+/// the shoulders L and R, and the triggers ZL and ZR. Nothing is left on the remote itself.
+fn as_classic(remote: Remote, pad: Option<&Pad>, settings: &InputSettings) -> Remote {
+    use kpad::classic as c;
+    let Some(shake) = sb4_settings::profile().classic.filter(|_| settings.classic_controller) else { return remote };
+    let shake = match shake {
+        sb4_settings::ClassicButton::Up => c::UP,
+        sb4_settings::ClassicButton::Y => c::Y,
+    };
+    let mut classic = kpad::Classic { left: remote.stick, ..Default::default() };
+    let keys = [
+        (button::A, c::A),
+        (button::B, c::B),
+        (button::C, c::X),
+        (button::Z, c::L),
+        (button::ONE, c::Y),
+        (button::TWO, c::R),
+        (button::PLUS, c::PLUS),
+        (button::MINUS, c::MINUS),
+        (button::UP, c::UP),
+        (button::DOWN, c::DOWN),
+        (button::LEFT, c::LEFT),
+        (button::RIGHT, c::RIGHT),
+    ];
+    classic.buttons = keys.iter().filter(|(key, _)| remote.buttons & key != 0).fold(if remote.shake { shake } else { 0 }, |all, (_, bit)| all | bit);
+    if let Some(pad) = pad {
+        let on_pad = [
+            (PadButton::South, c::A),
+            (PadButton::East, c::B),
+            (PadButton::West, c::Y),
+            (PadButton::North, c::X),
+            (PadButton::LeftTrigger, c::L),
+            (PadButton::RightTrigger, c::R),
+            (PadButton::Start, c::PLUS),
+            (PadButton::Select, c::MINUS),
+            (PadButton::DPadUp, c::UP),
+            (PadButton::DPadDown, c::DOWN),
+            (PadButton::DPadLeft, c::LEFT),
+            (PadButton::DPadRight, c::RIGHT),
+        ];
+        for (_, bit) in on_pad.iter().filter(|(button, _)| pad.button(*button)) {
+            classic.buttons |= bit;
+        }
+        for (button, bit) in [(PadButton::LeftTrigger2, c::ZL), (PadButton::RightTrigger2, c::ZR)] {
+            if gamepad_value(pad, Some(GamepadBind::Button(button)), settings) >= settings.trigger_threshold {
+                classic.buttons |= bit;
+            }
+        }
+        classic.left = further(classic.left, clamp_unit(deadzone(pad.stick(true), settings.stick_deadzone)));
+        classic.right = clamp_unit(deadzone(pad.stick(false), settings.pointer_deadzone));
+    }
+    // Where B is the button that says yes and jumps (it is the lowest one on a Classic Controller),
+    // it is under the finger that A has on the gamepad.
+    if shake == c::Y {
+        let (a, b) = (classic.buttons & c::A != 0, classic.buttons & c::B != 0);
+        classic.buttons = classic.buttons & !(c::A | c::B) | if a { c::B } else { 0 } | if b { c::A } else { 0 };
+    }
+    classic.triggers = [c::L, c::R].map(|bit| (classic.buttons & bit != 0) as u8 as f32);
+    Remote { classic: Some(classic), ..Remote::default() }
 }
 
 /// How long one stick's press has to be held without the other before it counts on its own
@@ -501,7 +566,32 @@ fn map_picking(settings: &InputSettings, desk: &Desk, pad: Option<&Pad>, picking
     let analog = clamp_unit(deadzone(analog, settings.stick_deadzone));
     let len = |v: [f32; 2]| v[0] * v[0] + v[1] * v[1];
     remote.stick = if len(keys) >= len(analog) { keys } else { analog };
+    if sb4_settings::profile().sideways {
+        remote = turned_sideways(remote);
+    }
     remote
+}
+
+/// A script's remote, whose buttons are the remote's own: its stick alone is turned
+/// ([`turned_sideways`]).
+fn pushed_sideways(remote: Remote) -> Remote {
+    if !sb4_settings::profile().sideways {
+        return remote;
+    }
+    let stick = turned_sideways(Remote { buttons: 0, ..remote });
+    Remote { buttons: remote.buttons | stick.buttons, ..stick }
+}
+
+/// What a player pushes, for a game played with the remote alone and held sideways: the stick
+/// becomes the D-pad, in eight directions, and the D-pad is turned as the remote is.
+fn turned_sideways(remote: Remote) -> Remote {
+    const DPAD: u32 = button::UP | button::DOWN | button::LEFT | button::RIGHT;
+    let [x, y] = remote.stick;
+    // (A direction counts within 67.5 degrees of it: a slight slant of the stick is none.)
+    let least = (x.hypot(y) * 0.383).max(0.3);
+    let turned = [(button::UP, button::RIGHT, y), (button::DOWN, button::LEFT, -y), (button::LEFT, button::UP, -x), (button::RIGHT, button::DOWN, x)];
+    let buttons = turned.iter().filter(|(pushed, _, by)| remote.buttons & pushed != 0 || *by > least).fold(remote.buttons & !DPAD, |all, (_, bit, _)| all | bit);
+    Remote { buttons, stick: [0.0, 0.0], ..remote }
 }
 
 /// Pointer speed from the right stick at full tilt and sensitivity 1, in pointer units a
@@ -606,6 +696,38 @@ struct Second {
     last_sample: Option<Instant>,
 }
 
+/// The most that play at once.
+pub const PLAYERS: usize = 4;
+
+/// What a player holds, while several play.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Holder {
+    /// The gamepad of this name.
+    Pad(String),
+    /// The real Wii Remote read in this place.
+    Remote(usize),
+}
+
+/// One of several players' place, and what the ones after the first do there. (The first's is
+/// played as ever, by the host's own fields, with what the place holds.)
+#[derive(Default)]
+struct Seat {
+    holder: Option<Holder>,
+    /// When what it holds was last there: one that fails to answer for a moment has not left
+    /// (see [`PAD_GONE`]), and one that has keeps its place until another takes it.
+    seen: Option<f64>,
+    pad: Option<Pad>,
+    motion: Option<Motion>,
+    feel: Feel,
+    /// Pointer driven by the gamepad's right stick, its turning and its touchpad.
+    pointer: [f32; 2],
+    last_sample: Option<Instant>,
+    /// The game runs this player's remote's motor.
+    rumbling: bool,
+    /// What a scripted run makes this player do.
+    scripted: Option<Remote>,
+}
+
 /// What the pointer follows while the pointer setting is automatic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pointing {
@@ -658,6 +780,11 @@ struct Host {
     /// What the VR headset's controllers are doing, set by [`vr`].
     vr: Option<Remote>,
     second: Second,
+    /// Where each of several players sits ([`InputSettings::players`]).
+    seats: [Seat; PLAYERS],
+    /// When the gamepads were last given to the players: while a menu is open or the window is
+    /// behind another nobody looks, and nobody has left.
+    seated_at: f64,
     /// The game wants the remote's motor on.
     rumbling: bool,
     /// The game runs the second remote's motor (the second player's gamepad shakes).
@@ -717,6 +844,8 @@ impl Host {
             started: Instant::now(),
             vr: None,
             second: Second::default(),
+            seats: Default::default(),
+            seated_at: 0.0,
             rumbling: false,
             rumbling_second: false,
             menu_open: false,
@@ -789,6 +918,7 @@ impl Host {
     fn read_pad(&mut self, take: bool) -> Option<Pad> {
         let mut pads = self.read_pads(take);
         let motions = (self.motion, self.second.motion);
+        self.seat(&mut pads, take);
         self.second.pad = self.take_second_pad(&mut pads);
         if take {
             self.motion = pads.iter().find_map(|c| c.motion);
@@ -910,9 +1040,22 @@ impl Host {
             sb4_settings::SensorBar::Below => wiimote::Bar::Below,
         };
         let config = wiimote::Config { bar, sensitivity: self.settings.wii_remote_sensitivity, shape: self.aspect };
+        let wanted = if self.settings.co_star == CoStar::WiiRemote { 2 } else { self.settings.players as usize - (self.several() && self.settings.first_on_keyboard) as usize };
         let remotes = self.remotes.get_or_insert_with(wiimote::Remotes::start);
-        remotes.configure(config, self.settings.co_star == CoStar::WiiRemote);
+        remotes.configure(config, wanted);
         Some(remotes)
+    }
+
+    /// There is a real remote `slot`.
+    fn real_there(&mut self, slot: usize) -> bool {
+        #[cfg(not(test))]
+        {
+            self.remotes().is_some_and(|remotes| remotes.info(slot).is_some())
+        }
+        #[cfg(test)]
+        {
+            self.settings.wii_remote && self.test_remotes[slot].is_some()
+        }
     }
 
     /// The buttons and the Nunchuk's stick real remote `slot` holds now, taking nothing from it:
@@ -979,7 +1122,7 @@ impl Host {
         let dt = self.last_sample.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
         self.last_sample = Some(now);
         // (Read whatever follows: what the remote did while a menu was open is not for later.)
-        let real = self.real(0);
+        let real = self.real_of(0).and_then(|slot| self.real(slot));
         if real.is_none() {
             // The remote that was being played on is gone (switched off, out of battery): the
             // game is paused as its own + button pauses it, as it is when a gamepad goes. Not
@@ -1001,7 +1144,8 @@ impl Host {
             self.tapped_nunchuk_shake = false;
             self.desk.clear_taps();
             self.feel.forget();
-            return Remote::default();
+            // (With a real remote in the hand, no Classic Controller is plugged in meanwhile.)
+            return if self.real_in_hand { Remote::default() } else { as_classic(Remote::default(), None, &self.settings) };
         }
         if !self.pads_count() || self.scripted_only {
             self.feel.forget();
@@ -1015,6 +1159,7 @@ impl Host {
                 lean: self.scripted_look.and_then(rolled_by_stick),
                 ..Remote::default()
             };
+            let scripted = as_classic(pushed_sideways(scripted), None, &self.settings);
             return vr.map_or(scripted, |vr| join(scripted, vr));
         }
         if !self.focused {
@@ -1026,7 +1171,14 @@ impl Host {
         let felt = self.feel.read(self.motion.as_ref(), dt);
         let mut remote = map_picking(&self.settings, &self.desk, pad.as_ref(), menu_pick());
         self.look = pad.as_ref().filter(|_| real.is_none() && matches!(self.tracker.device(), Device::Gamepad(_))).map(|p| self.look_by(p));
-        remote.buttons |= std::mem::take(&mut self.tapped) | self.held;
+        let tapped = Remote { buttons: std::mem::take(&mut self.tapped) | self.held, shake: self.tapped_shake, ..Remote::default() };
+        // Of a Classic Controller, the keyboard's part (the gamepad's buttons are its own,
+        // whatever they are bound to).
+        let keys = (self.settings.classic_controller && sb4_settings::profile().classic.is_some()).then(|| {
+            let keys = map_picking(&self.settings, &self.desk, None, menu_pick());
+            Remote { buttons: keys.buttons | tapped.buttons, shake: keys.shake || tapped.shake, ..keys }
+        });
+        remote.buttons |= tapped.buttons;
         remote.nunchuk_shake |= std::mem::take(&mut self.tapped_nunchuk_shake);
         remote.shake |= std::mem::take(&mut self.tapped_shake) || felt.shake && self.settings.motion_shake;
         // The mouse's taps are the second player's to use up, if that player's remote is
@@ -1049,7 +1201,151 @@ impl Host {
             self.with_real(&mut remote, real);
             self.update_rumble();
         }
+        if let Some(keys) = keys.filter(|_| remote.real.is_none()) {
+            remote = as_classic(keys, pad.as_ref(), &self.settings);
+        }
         vr.map_or(remote, |vr| join(remote, vr))
+    }
+
+    /// Several play, each with a gamepad or a real Wii Remote of their own.
+    fn several(&self) -> bool {
+        self.settings.players > 1
+    }
+
+    /// Gives each gamepad and real Wii Remote a player, while several play, and leaves in `pads`
+    /// the first player's alone. One that is known keeps its place; one that comes gets the first
+    /// place that is free (the first player's too, unless that player has the keyboard alone),
+    /// or that whoever held it has left; there is none for more of them than there are players.
+    fn seat(&mut self, pads: &mut Vec<Connected>, take: bool) {
+        if !self.several() {
+            if self.seats.iter().any(|seat| seat.holder.is_some()) {
+                for seat in &mut self.seats {
+                    (seat.holder, seat.seen, seat.pad, seat.rumbling) = (None, None, None, false);
+                }
+            }
+            return;
+        }
+        let now = self.now();
+        self.seated_at = now;
+        let places = self.settings.first_on_keyboard as usize..self.settings.players as usize;
+        let mut there: Vec<(Holder, Option<Connected>)> = (0..wiimote::REMOTES).filter(|&slot| self.real_there(slot)).map(|slot| (Holder::Remote(slot), None)).collect();
+        // (The gamepad played on so far first, so that it stays the first player's.)
+        if let Some(used) = self.tracker.pad_name() {
+            pads.sort_by_key(|pad| pad.name != used);
+        }
+        there.extend(pads.drain(..).map(|pad| (Holder::Pad(pad.name.clone()), Some(pad))));
+        for (place, seat) in self.seats.iter_mut().enumerate() {
+            if !places.contains(&place) {
+                (seat.holder, seat.seen) = (None, None);
+            }
+            seat.pad = None;
+        }
+        let mut sit = |seat: &mut Seat, holder: Holder, pad: Option<Connected>, first: bool| {
+            (seat.holder, seat.seen) = (Some(holder), Some(now));
+            let Some(pad) = pad else { return };
+            seat.pad = Some(pad.pad);
+            if take {
+                seat.motion = pad.motion;
+            }
+            if first {
+                pads.push(pad);
+            }
+        };
+        for place in places.clone() {
+            let known = there.iter().position(|(holder, _)| self.seats[place].holder.as_ref() == Some(holder));
+            if let Some((holder, pad)) = known.map(|at| there.remove(at)) {
+                sit(&mut self.seats[place], holder, pad, place == 0);
+            }
+        }
+        for (holder, pad) in there {
+            let free = |seat: &Seat| seat.seen.is_none_or(|seen| seen != now && now - seen >= PAD_GONE);
+            let Some(place) = places.clone().find(|&place| free(&self.seats[place])) else { break };
+            let what = match &holder {
+                Holder::Pad(name) => name.clone(),
+                Holder::Remote(slot) => format!("real Wii Remote {}", slot + 1),
+            };
+            // (Lost where the log cannot be written, which is not to end the game.)
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("[input] player {} has {what}\n", place + 1));
+            self.seats[place].pointer = [0.0, 0.0];
+            sit(&mut self.seats[place], holder, pad, place == 0);
+        }
+    }
+
+    /// Which real Wii Remote `player` holds.
+    fn real_of(&self, player: usize) -> Option<usize> {
+        if !self.several() {
+            return (player == 0 || player == 1 && self.settings.co_star == CoStar::WiiRemote).then_some(player);
+        }
+        match self.seats.get(player)?.holder {
+            Some(Holder::Remote(slot)) => Some(slot),
+            _ => None,
+        }
+    }
+
+    /// `player` (from the second on, while several play) is there: what they hold is, or was a
+    /// moment ago.
+    fn seated(&self, player: usize) -> bool {
+        self.seats.get(player).is_some_and(|seat| {
+            seat.scripted.is_some() || !self.scripted_only && self.several() && seat.seen.is_some_and(|seen| self.seated_at - seen < PAD_GONE)
+        })
+    }
+
+    /// The remote and Nunchuk of `player`, from the second on, while several play: everything the
+    /// first player has on a gamepad, by the same bindings. `None` while there is no such player.
+    /// Read after [`Host::sample`], which reads the gamepads.
+    fn sample_seat(&mut self, player: usize) -> Option<Remote> {
+        let now = Instant::now();
+        let seated = self.seated(player);
+        let seat = self.seats.get_mut(player)?;
+        let dt = seat.last_sample.map_or(0.0, |t| (now - t).as_secs_f32().min(0.1));
+        seat.last_sample = Some(now);
+        if let Some(remote) = &mut seat.scripted {
+            let remote = Remote { shake: std::mem::take(&mut remote.shake), ..*remote };
+            return Some(as_classic(pushed_sideways(remote), None, &self.settings));
+        }
+        if !seated {
+            seat.feel.forget();
+            return None;
+        }
+        // (Read whatever follows: what it did while a menu was open is not for later.)
+        let real = self.real_of(player).and_then(|slot| self.real(slot));
+        if self.menu_open || !self.pads_count() {
+            self.seats[player].feel.forget();
+            let still = Remote { pointer: Some(self.seats[player].pointer), ..Remote::default() };
+            return Some(if real.is_some() { still } else { as_classic(still, None, &self.settings) });
+        }
+        if let Some(real) = real {
+            return Some(Remote {
+                buttons: real.buttons & !button::HOME,
+                stick: real.stick.unwrap_or_default(),
+                pointer: real.pointer,
+                real: Some(real.real),
+                ..Remote::default()
+            });
+        }
+        let seat = &mut self.seats[player];
+        let felt = seat.feel.read(seat.motion.as_ref(), dt);
+        if self.settings.classic_controller && sb4_settings::profile().classic.is_some() {
+            return Some(as_classic(Remote::default(), seat.pad.as_ref(), &self.settings));
+        }
+        let Some(pad) = seat.pad else { return Some(Remote { pointer: Some(seat.pointer), ..Remote::default() }) };
+        let mut remote = map_picking(&self.settings, &Desk::default(), Some(&pad), false);
+        remote.shake |= felt.shake && self.settings.motion_shake;
+        let speed = stick_pointer_speed(pad.stick(false), self.settings.pointer_deadzone, self.aspect);
+        let speed = if self.settings.invert_pointer { [speed[0], -speed[1]] } else { speed };
+        let (by, _) = self.moved_by_pad(felt);
+        let s = self.settings.pointer_sensitivity * dt;
+        let middle = pad.button(PadButton::RightThumb) && !self.bound(GamepadBind::Button(PadButton::RightThumb));
+        let at = self.seats[player].pointer;
+        let at = if middle { [0.0, 0.0] } else { [(at[0] + speed[0] * s + by[0]).clamp(-1.0, 1.0), (at[1] + speed[1] * s + by[1]).clamp(-1.0, 1.0)] };
+        self.seats[player].pointer = at;
+        remote.pointer = Some(at);
+        remote.lean = felt.up.filter(|_| self.settings.motion_tilt).map(motion::lean);
+        if let Some([roll, _]) = rolled_by_stick(self.look_by(&pad)) {
+            let [felt, tip] = remote.lean.unwrap_or_default();
+            remote.lean = Some([(felt + roll).clamp(-FULL_ROLL, FULL_ROLL), tip]);
+        }
+        Some(remote)
     }
 
     /// Where the remote points: at the mouse's cursor, or where the gamepad has moved the
@@ -1253,19 +1549,35 @@ impl Host {
         {
             let level = self.rumble_level();
             let second_level = self.second_rumble_level();
-            let second = self.second.pad_name.as_ref().map(|(name, _)| (name.as_str(), second_level));
+            // Every gamepad that is not the first player's, and how hard it shakes.
+            let mut others: Vec<(String, f32)> = self.second.pad_name.iter().map(|(name, _)| (name.clone(), second_level)).collect();
+            others.extend(self.seats.iter().skip(1).filter_map(|seat| match &seat.holder {
+                Some(Holder::Pad(name)) => Some((name.clone(), self.level_for(seat.rumbling))),
+                _ => None,
+            }));
             if let Some(pads) = self.pads.as_mut() {
                 #[cfg(windows)]
-                pads.xinput.rumble(level, second.and_then(|(name, level)| xinput::slot_of(name).map(|slot| (slot, level))));
+                pads.xinput.rumble(level, &others);
                 if let Others::Sdl(sdl) = &mut pads.others {
-                    sdl.rumble(level, second);
+                    sdl.rumble(level, &others);
                 }
             }
             // A real remote's motor is on or off. The first player's runs while that remote is in
             // the player's hand: one left lying on the desk does not rattle there.
             if let Some(remotes) = self.remotes.as_ref() {
-                remotes.motor(0, level > 0.0 && self.real_in_hand);
-                remotes.motor(1, second_level > 0.0 && self.settings.co_star == CoStar::WiiRemote);
+                let mut motors = [false; wiimote::REMOTES];
+                if let Some(slot) = self.real_of(0) {
+                    motors[slot] = level > 0.0 && self.real_in_hand;
+                }
+                if self.settings.co_star == CoStar::WiiRemote {
+                    motors[1] = second_level > 0.0;
+                }
+                for player in 1..PLAYERS {
+                    if let Some(slot) = self.real_of(player).filter(|_| self.several()) {
+                        motors[slot] = self.level_for(self.seats[player].rumbling) > 0.0;
+                    }
+                }
+                motors.into_iter().enumerate().for_each(|(slot, on)| remotes.motor(slot, on));
             }
         }
     }
@@ -1302,7 +1614,7 @@ impl Host {
         // the remotes are looked for from here on too.)
         #[cfg(not(test))]
         let _ = self.remotes();
-        if let Some((buttons, stick)) = self.real_held(0) {
+        if let Some((buttons, stick)) = self.real_of(0).and_then(|slot| self.real_held(slot)) {
             let held = |button: u32| buttons & button != 0;
             nav = nav.or(Nav::from_stick(stick.unwrap_or([0.0, 0.0]))).or(Nav {
                 up: held(button::UP),
@@ -1337,6 +1649,10 @@ impl Host {
         }
         self.feel.forget();
         self.second.feel.forget();
+        for seat in &mut self.seats {
+            seat.feel.forget();
+            seat.last_sample = None;
+        }
         self.last_sample = None;
         self.second.last_sample = None;
     }
@@ -1459,6 +1775,7 @@ fn join(desk: Remote, vr: Remote) -> Remote {
         // all the while.
         lean: vr.lean.or(desk.lean),
         real: desk.real,
+        classic: desk.classic,
     }
 }
 
@@ -1479,6 +1796,7 @@ pub fn configure(mut settings: InputSettings) {
     if !sb4_settings::profile().co_star {
         settings.co_star = CoStar::Off;
     }
+    settings.players = settings.players.clamp(1, sb4_settings::profile().players.clamp(1, PLAYERS as u8));
     with_host(|h| {
         h.settings = settings;
         h.update_rumble();
@@ -1601,10 +1919,17 @@ pub fn rumble(on: bool) {
     });
 }
 
-/// Turns the second player's gamepad's rumble on or off (the second Wii Remote's motor).
-pub fn rumble_second(on: bool) {
+/// Turns the rumble of `player` (0 the first) on or off: that player's Wii Remote's motor.
+pub fn rumble_player(player: usize, on: bool) {
+    if player == 0 {
+        return rumble(on);
+    }
     with_host(|h| {
-        h.rumbling_second = on;
+        if player == 1 && sb4_settings::profile().co_star {
+            h.rumbling_second = on;
+        } else if let Some(seat) = h.seats.get_mut(player) {
+            seat.rumbling = on;
+        }
         h.update_rumble();
     });
 }
@@ -1615,6 +1940,7 @@ pub fn rumble_second(on: bool) {
 pub fn stop_rumble() {
     with_host(|h| {
         (h.rumbling, h.rumbling_second) = (false, false);
+        h.seats.iter_mut().for_each(|seat| seat.rumbling = false);
         h.update_rumble();
         #[cfg(not(test))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
@@ -1632,6 +1958,7 @@ pub fn stop_rumble_now() {
     let Ok(mut host) = HOST.try_lock() else { return };
     if let Some(h) = host.as_mut() {
         (h.rumbling, h.rumbling_second) = (false, false);
+        h.seats.iter_mut().for_each(|seat| seat.rumbling = false);
         h.update_rumble();
         #[cfg(not(test))]
         if let Some(Pads { others: Others::Sdl(sdl), .. }) = h.pads.as_ref() {
@@ -1892,8 +2219,9 @@ pub fn remote_state() -> RemoteState {
 /// The battery of player `player`'s real Wii Remote (0 the first), 0 (empty) to 4 (full), and
 /// whether the remote itself says it is low, while that player has one.
 pub fn real_battery(player: usize) -> Option<(u8, bool)> {
+    let slot = with_host(|h| h.real_of(player))?;
     match remote_state() {
-        RemoteState::Read(remotes) => remotes.get(player).copied().flatten().map(|info| (info.battery, info.battery_low)),
+        RemoteState::Read(remotes) => remotes.get(slot).copied().flatten().map(|info| (info.battery, info.battery_low)),
         _ => None,
     }
 }
@@ -1933,6 +2261,45 @@ pub fn sample_second() -> Option<Remote> {
     with_host(Host::sample_second)
 }
 
+/// The remote and Nunchuk of `player` (0 the first) as they hold them now; `None` while there is
+/// no such player. To be read after the first player's.
+pub fn sample_player(player: usize) -> Option<Remote> {
+    match player {
+        0 => Some(sample()),
+        1 if sb4_settings::profile().co_star => sample_second(),
+        _ => with_host(|h| h.sample_seat(player)),
+    }
+}
+
+/// Whether there is a `player` (0 the first, who always is), taking nothing of what they do.
+pub fn player_there(player: usize) -> bool {
+    match player {
+        0 => true,
+        1 if sb4_settings::profile().co_star => sample_second().is_some(),
+        _ => with_host(|h| h.seated(player)),
+    }
+}
+
+/// In a scripted run, `player` (from the second on) does what `change` makes of what they do.
+fn script_player(player: usize, change: impl FnOnce(&mut Remote)) {
+    with_host(|h| {
+        if let Some(seat) = h.seats.get_mut(player) {
+            change(seat.scripted.get_or_insert_default());
+        }
+    });
+}
+
+/// In a scripted run, `player` holds exactly `buttons` ([`button`]) from now on, and shakes the
+/// remote once with `shake`.
+pub fn hold_player(player: usize, buttons: u32, shake: bool) {
+    script_player(player, |remote| (remote.buttons, remote.shake) = (buttons, remote.shake || shake));
+}
+
+/// In a scripted run, `player` holds the Nunchuk's stick at `position` (as for [`stick`]).
+pub fn stick_player(player: usize, position: [f32; 2]) {
+    script_player(player, |remote| remote.stick = clamp_unit(position));
+}
+
 /// In a scripted run, a second player whose remote points at `position` (as for [`point`]) from
 /// now on, or away from the screen with `None`.
 pub fn point_second(position: Option<[f32; 2]>) {
@@ -1944,7 +2311,7 @@ pub fn point_second(position: Option<[f32; 2]>) {
 
 /// In a scripted run, the second player leaves: there is no second remote from now on.
 pub fn leave_second() {
-    with_host(|h| h.second = Second::default());
+    with_host(|h| (h.second, h.seats[1]) = (Second::default(), Seat::default()));
 }
 
 /// In a scripted run, a second player holding exactly `buttons` ([`button`]) from now on.
@@ -2500,7 +2867,7 @@ mod tests {
         h.focused = true;
         h.settings.co_star = CoStar::Headset;
         let hands = Remote {
-            real: None,
+            real: None, classic: None,
             buttons: button::A | button::B | button::Z | button::PLUS,
             stick: [0.0, 1.0],
             pointer: Some([0.25, 0.5]),
@@ -2686,6 +3053,80 @@ mod tests {
         h.settings.co_star = CoStar::Off;
         assert!(h.sample().buttons & button::A != 0);
         assert_eq!((h.sample_second(), h.second.pad_name.clone(), h.second.first_name.clone()), (None, None, None));
+    }
+
+    #[test]
+    fn a_remote_held_sideways_has_the_stick_as_its_dpad() {
+        let push = |stick: [f32; 2], buttons: u32| {
+            let remote = turned_sideways(Remote { stick, buttons, ..Remote::default() });
+            assert_eq!(remote.stick, [0.0, 0.0]);
+            remote.buttons
+        };
+        assert_eq!(push([1.0, 0.1], button::TWO), button::DOWN | button::TWO);
+        assert_eq!(push([-0.7, 0.7], 0), button::UP | button::RIGHT);
+        assert_eq!(push([0.1, -0.2], 0), 0);
+        assert_eq!(push([0.0, -1.0], button::LEFT | button::A), button::LEFT | button::UP | button::A);
+    }
+
+    #[test]
+    fn each_gamepad_and_real_remote_is_a_player_of_its_own() {
+        let named = |name: &str, button: PadButton| {
+            let mut pad = Pad::default();
+            pad.set_button(button, true);
+            pad.set_axis(PadAxis::LeftStickX, 1.0);
+            Connected { pad, kind: PadKind::Xbox, name: name.into(), motion: None }
+        };
+        let one = named("One", PadButton::West);
+        let mut h = Host::new();
+        h.test_now = Some(1.0);
+        h.test_pads = vec![one.clone()];
+        h.sample();
+        assert_eq!(h.sample_seat(1), None, "one plays");
+        // The pad played on stays the first player's; the others get everything the first has.
+        h.settings.players = 3;
+        h.test_pads = vec![named("Two", PadButton::South), one.clone(), named("Three", PadButton::DPadUp), named("Four", PadButton::South)];
+        let first = h.sample();
+        assert!(first.shake && first.buttons & button::A == 0, "{first:?}");
+        let second = h.sample_seat(1).unwrap();
+        assert_eq!((second.buttons, second.stick, second.shake), (button::A, [1.0, 0.0], false));
+        let third = h.sample_seat(2).unwrap();
+        assert_eq!((third.buttons, third.stick), (button::UP, [1.0, 0.0]));
+        assert_eq!(h.sample_seat(3), None, "three play");
+        // A menu open for long: all are there, doing nothing. One that fails to answer once is
+        // too; one pulled out has left, and the next to come has that place.
+        h.menu_open = true;
+        h.test_now = Some(20.0);
+        assert_eq!(h.sample_seat(1).unwrap().buttons, 0);
+        h.menu_open = false;
+        h.sample();
+        h.test_pads.retain(|pad| pad.name != "Two" && pad.name != "Four");
+        h.test_now = Some(20.5);
+        h.sample();
+        assert_eq!(h.sample_seat(1).unwrap().buttons, 0);
+        h.test_now = Some(20.0 + PAD_GONE);
+        h.sample();
+        assert_eq!(h.sample_seat(1), None);
+        assert_eq!(h.sample_seat(2).unwrap().buttons, button::UP);
+        // A real remote takes the free place, with its own Nunchuk's stick.
+        h.settings.wii_remote = true;
+        h.test_remotes[0] = Some(real_remote(button::B | button::HOME, None, 0.0));
+        let first = h.sample();
+        assert!(first.shake && first.buttons & button::B == 0, "{first:?}");
+        let second = h.sample_seat(1).unwrap();
+        assert!(second.buttons == button::B && second.real.is_some(), "{second:?}");
+        // The first player on the keyboard alone: the gamepads and remotes are the others'.
+        h.settings.first_on_keyboard = true;
+        h.test_pads.push(named("Five", PadButton::East));
+        h.desk.keys[Key::Space as usize] = true;
+        let first = h.sample();
+        assert_eq!((first.buttons, first.stick, first.shake), (button::A, [0.0, 0.0], false));
+        assert_eq!(h.sample_seat(1).unwrap().buttons, button::B);
+        assert_eq!(h.sample_seat(2).unwrap().buttons, button::UP);
+        // One plays again: every pad is the first player's.
+        h.settings.players = 1;
+        let first = h.sample();
+        assert!(first.shake && first.buttons & button::UP != 0, "{first:?}");
+        assert_eq!(h.sample_seat(1), None);
     }
 
     #[test]

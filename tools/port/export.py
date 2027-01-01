@@ -23,19 +23,29 @@ PORTS = {
     "mkwii": ("MKWWiiRecomp", "Mario Kart Wii", ["RMCE01"], "The GameCube controller does not work yet."),
     "rayman": ("ROWiiRecomp", "Rayman Origins", ["SOJE41"], ""),
     "bully": ("BullyWiiRecomp", "Bully: Scholarship Edition", ["RB7E54"], ""),
-    "dkcr": ("DKCRWiiRecomp", "Donkey Kong Country Returns", ["SF8E01"], "The game crashes now and then."),
+    "dkcr": ("DKCRWiiRecomp", "Donkey Kong Country Returns", ["SF8E01"], ""),
     "epicmickey": ("DEMWiiRecomp", "Disney Epic Mickey", ["SEME4Q"], ""),
     "kirby": ("KRtDWiiRecomp", "Kirby's Return to Dreamland", ["SUKE01"], ""),
 }
 
 # What the coming release brings to those who have the last one (none: its first release).
-UPSCALERS = "The upscalers of NVIDIA (DLSS), AMD (FSR) and Intel (XeSS) can be chosen when setting up on Windows, each fetched from its maker once you accept its licence; F2 turns them on."
-SOUND = "Fixed a cause of sound breaking up."
-MOTION = "The motion sensors of PlayStation and Switch gamepads are read."
+ICON = "The Wii recomps' own icon."
+MENU = "The settings (F2) show only what this game has, and all of it works: the game's language"
+SPEAKER = "The sounds the game plays from the Wii Remote's speaker are heard."
+BACKUPS = "Your save is backed up before the game writes over it (see the README)."
+PLAYERS = "Up to {} can play, each with a gamepad or a Wii Remote of their own (Controls, in the settings)."
+CLASSIC = "A gamepad can be a Classic Controller (Controls, in the settings)."
+VOLUMES = MENU + ", and the volumes of the music and of the effects."
+COUNTERS = "Clocks and counters no longer lose digits for a moment on screens faster than 60 Hz."
 NEWS = {
-    "smg1": [SOUND, MOTION, UPSCALERS],
-    "bully": [SOUND, MOTION, UPSCALERS],
-    "nsmbw": [UPSCALERS],
+    "smg1": [MENU + ", the volumes of the music and of the effects, and how fast text appears.", COUNTERS, BACKUPS, ICON],
+    "nsmbw": [PLAYERS.format("four"), VOLUMES, SPEAKER, COUNTERS, BACKUPS, ICON],
+    "mkwii": [PLAYERS.format("four"), CLASSIC, "The square in the sky is gone, and what is far away is blurred as on the console.", "With DLSS, FSR or XeSS the clock and the texts stay sharp in a race.", VOLUMES, SPEAKER, COUNTERS, BACKUPS, ICON],
+    "kirby": ["A gamepad's stick moves Kirby, and the lower buttons jump and inhale.", "Shadows are see-through, as on the console: they were solid black.", PLAYERS.format("four"), VOLUMES, SPEAKER, COUNTERS, BACKUPS, ICON],
+    "rayman": [PLAYERS.format("four"), CLASSIC, MENU + ".", SPEAKER, COUNTERS, BACKUPS, ICON],
+    "dkcr": [PLAYERS.format("two"), MENU + ".", SPEAKER, COUNTERS, BACKUPS, ICON],
+    "bully": ["Two can play the multiplayer games, each with a gamepad or a Wii Remote of their own.", MENU + ".", SPEAKER, COUNTERS, BACKUPS, ICON],
+    "epicmickey": [MENU + ".", SPEAKER, COUNTERS, BACKUPS, ICON],
 }
 
 # Engine files that are another release's, not a game's.
@@ -142,6 +152,8 @@ def manifest(gid):
 def readme(gid):
     name, title, ids, known = PORTS[gid]
     known = f"\n\nKnown issues: {known}" if known else ""
+    # (Mario Kart Wii came with a channel, and its titles' folder says so.)
+    title_dir = f"{'00010004' if gid == 'mkwii' else '00010000'}/{ids[0][:4].encode().hex()}"
     return f"""# {name}
 
 {BADGE}
@@ -197,6 +209,13 @@ their licences: `--dlss --accept-nvidia-license`, `--fsr --accept-amd-license`,
 
 Keyboard and mouse, any gamepad (as a Wii Remote and Nunchuk; one with motion sensors tilts and
 points), or a real Wii Remote. F2 opens the settings, F3 the fps counter, F12 takes a screenshot.
+
+## Your saves
+
+They are in the `nand` folder, beside `settings.toml`. Before the game writes over a save, the save
+as it was is copied into the `saves` folder there, in a folder named as the save: once each time you
+play (and each hour of a long session), the newest ten. To go back to one, close the game, copy the
+backup over the save of that name in `nand/title/{title_dir}/data`, and give it the save's name.
 
 ## Licence
 

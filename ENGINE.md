@@ -172,7 +172,13 @@ The same day, two more, from the template with the addresses `find-like.py` gave
   masks at 805741e0); the door and the slap take a jerk up (bit 0x100). So a shake asked for by a
   key or a button (`kpad::Status::shaking`) jerks both up by 4 g and back to rest, 8 samples each,
   in the raw reports alone: KPAD's own record keeps the pose Galaxy's spin is tuned to. With it
-  DK breaks out of his hut onto the beach and slaps the ground.
+  DK breaks out of his hut onto the beach and slaps the ground. Its crash now and then (a read at
+  01eb0b88 from 80363b80, on the way into 1-1) came of disc reads answered at once: its music asks
+  for the next piece from the callback of the last (8046b840) and keeps the request only after
+  asking, so an answer before that frees one request twice (8046ba34) and its memory goes to two
+  owners. Gone since reads take the console's time (`DISC_SPEED`); `SB4_DISC_SPEED=0` brings it
+  back in one run of ten. `SB4_CRASH_MEMORY=<file>` keeps the console's memory at such a crash
+  (Windows).
 - **Disney Epic Mickey** (SEME4Q), in `games/epicmickey`: the same SDK as Donkey Kong Country
   Returns (December 2009), its addresses found against that game's. It marks the graphics
   breakpoint where its frame ended, a little behind the write pointer, and waits for it before
@@ -328,15 +334,27 @@ addresses of its controller library (`PadLibrary`) and four hooks:
 
 Tried on 21 December 2026: the bare template with these hooks goes through Galaxy 2's title and
 file select with scripted presses, and the menu's pairing search starts. Not tried by hand: a real Wii
-Remote on this engine, a gamepad's sensors, the remote's speaker in the template.
+Remote on this engine, a gamepad's sensors.
 
 ### Each game's profile
 
 `crates/settings/src/profile.rs` says what the menus know of a game, found by the start of its disc
 code: what each action does there, where a gamepad and the keyboard have it from the start, which
 rows apply (second player, tilting, the hero's drop shadow), and how a shake is made. A game with none gets
-`PLAIN`: the remote's button names, nothing of Galaxy's. So far: the Galaxies, Bully and New Super
-Mario Bros. Wii.
+`PLAIN`: the remote's button names, nothing of Galaxy's. So far: the Galaxies, Bully, New Super
+Mario Bros. Wii and Kirby; the others have only their number of players and the Classic Controller.
+
+- `players`: up to four, each with a gamepad or a real Wii Remote of their own and everything the first
+  player has (Nunchuk, pointer, motion, rumble, speaker): `Host::seat` gives each the first free
+  place, kept for 1.5 s when a pad goes. A game hears of each remote when it comes (`pad.rs`).
+  Played: two and four in Mario Kart, New Super Mario Bros. Wii, Rayman, Kirby; two in Donkey Kong.
+  `--hold2|3|4`, `--stick2|3|4`, and `player N press|stick` of `SB4_CTL`, play them in a script.
+- `classic`: a gamepad can be a Classic Controller (`as_classic`), in Mario Kart and Rayman. KPAD's
+  record has it in the Nunchuk's place (0x60). Mario Kart reads WPAD's raw one instead
+  (`KPADGetUnifiedWpadStatus`, 8019808c; its library's is smaller, the format at 0x36) and asks
+  for the data's format (801c0ab4).
+- `sideways`: Kirby is played with the remote alone, held sideways, so the stick is its D-pad, turned
+  (right is the remote's Down). Without it a gamepad's stick did nothing there.
 
 - `Swing::Together` holds one pose with both hands (Galaxy's spin). `Swing::EachHand` throws the
   remote (`shake`) or the Nunchuk (`nunchuk_shake`) forward and back by itself: Bully averages the
@@ -391,6 +409,33 @@ Mario Bros. Wii.
   that shake both hands. The tutorial's film has a thin upright line at its middle.
 - Settings are kept by game, in `sb4-recomp/<title>`.
 
+## The options a game has
+
+The menu shows only what does something in the game played: `Port::offers` says which of the game
+language, text speed, music and effects volumes, Discord status and launcher music it has. By
+default that is the language alone, which every game follows (the console's language, in
+`SYSCONF`; each was seen in French or Spanish).
+
+- **Music and effects volumes** (`sb4_host::sound`): the games on Nintendo's nw4r sound library
+  hook `BasicSound::UpdateParam` and give an `Nw4r`: the vtable of its streams, the offsets of a
+  sound's number and start volume, and the numbers of the sequences that are music (New Super
+  Mario Bros. Wii, Mario Kart Wii, Kirby). The Galaxies' JAudio2 has `jaudio_mix`. Bully, Rayman
+  Origins, Donkey Kong Country Returns and Epic Mickey have sound systems of their own: only the
+  master volume there. A film's sound goes past the library, so neither volume reaches it.
+- **Text speed** (`sb4_host::text`): both Galaxies, by the text former's one routine.
+- A settings file from before version 6 goes back to 100% music in every game but Galaxy 2: it
+  said 80% and nothing heeded it.
+
+- **The remote's speaker** (`speaker_hooks!`): every game but Rabbids. The five library routines are the
+  same in all of them (`tools/find-like.py` from Super Mario Galaxy). A packet's sound is taken as it was before the
+  game encoded it, known by where its bytes were written; one that was not just encoded is
+  decoded as the remote does. `--dump-audio x.wav` writes it to `x.speaker.wav`. Kirby sends only
+  the sounds marked for it (its minigames'), and Rayman Origins sent none in its first level.
+- **Save backups** (`crates/hw/src/saves.rs`): every file in the title's data folder but its
+  picture and WiiConnect24's, each in `saves/<its name>/` beside the settings file, whether the
+  game writes in it, moves another over it or deletes it. Galaxy 2 names its one save, as its
+  launcher lists them.
+
 ## Upscalers and path tracing in the other games
 
 Until 30 December 2026 a port was set up without the makers' upscalers. `prepare` now takes `--dlss`,
@@ -402,9 +447,38 @@ XeSS all draw the right picture. In play: DLSS in Donkey Kong and New Super Mari
 generation in Donkey Kong (60 to 120). DLSS frame generation was not seen: it needs Windows'
 hardware-accelerated GPU scheduling, off on that computer.
 
+Pixels of 6 bits with alpha (pixel format 1) turned into ones of 8 bits (0) without a clear: the low
+6 bits of blue are the alpha then. Mario Kart makes its far blur's mask so, with an `or` of a blue
+fog (`alpha_by_blue`, `RGBA6_BELOW`); taken as blue, a quarter of its sky was lighter.
+
 Path tracing runs in Galaxy, Mario Kart, Epic Mickey, Donkey Kong, Kirby and Bully; it takes about 16
 seconds to compile the first time, drawn as ever until then (so a replay needs `SB4_REPLAYS=1200`).
-Kirby is too dark in a cave and Donkey Kong's sand has specks. It stays off unless chosen.
+It stays off unless chosen. A game's profile tells it two things, without which it goes wrong:
+
+- `hero`, how tall the hero is in the game's units: the tracer's distances are told in the Galaxies'
+  (Mario is 150) and go by it. Kirby is 1.3, Donkey Kong 3.5 and Mickey 0.9, Bully's Jimmy 1.6: taken for 150, all the world was "near",
+  Donkey Kong's sand had specks and no roof was found. To measure one: a hero's share of the picture's
+  height, times 2 x depth / `1022` of the projection, both from `--trace-gx` (depth = `1025` / (z/w - `1024`),
+  less its sign). `SB4_PT_HERO` tries another.
+- `from_the_side`: levels cut open to be looked into (Kirby, Donkey Kong). The ground nearer the camera,
+  lit from the front, left Kirby's caves in the dark (`CUT_OPEN` in pathtrace.wgsl).
+
+A level with no light of the game's (its light is in its colours) keeps the game's own shadows.
+Donkey Kong and Epic Mickey show two or three pictures for one recorded frame, of parts of it: `--trace-gx 2-6`.
+
+### The interface over an upscaled picture, and between two frames
+
+An upscaler that works over time smears what changes in place, so the interface is drawn over its picture
+(`split_run`). It stayed in Mario Kart's scene, clock and all, for two reasons: its texts are held against
+depth, but in a slice of the depth range in front of the world's (`Part::Front`, from the viewport's depths);
+and its map is a copy of the framebuffer, painted once as the race begins (`Renderer::a_texture`).
+`SB4_UI_SPLIT=log` tells every 30 frames what the draws are taken for, and which was the last of the picture's.
+
+In a picture between two frames, a flat piece that stands where one of its kind stood has stayed there,
+whatever it shows (`standing_pairs`). Paired by texture first, a clock's 0 slid to where the next 0 was.
+
+A draw whose logic operation is `noop` still writes the constant alpha (`render_state`): Kirby marks what is in
+a shadow's volume so. With the alpha kept, every shadow in the game was solid black (in its v0.0.1rc).
 
 Found by looking at pictures one after another, not at one (a still says nothing of flicker), and mended:
 
@@ -429,9 +503,8 @@ A recorded frame does not hold textures painted before it (Bully's jacket is bla
 
 ## What another game still lacks
 
-1. **More kinds of controllers.** Two players at most, the second without a Nunchuk. Missing: the
-   remote held sideways with buttons placed for it, the Classic Controller, MotionPlus, the
-   Balance Board, GameCube pads, and three or four players.
+1. **More kinds of controllers.** Missing: the Balance Board and GameCube pads (only Mario Kart of
+   these games takes one; a gamepad as a Classic Controller does the same there).
 2. **OS addresses** are found by comparing with a known game (`tools/find-like.py`); they could be
    found by signature without one.
 3. **Modules** (REL, RSO) loaded at run time are run by the interpreter from memory when the

@@ -496,6 +496,35 @@ fn key(d: &Draw, with_texture: bool) -> Key {
     }
 }
 
+/// The flat draws of `b` that stand exactly where one of their kind stood in `a`, whatever either
+/// shows, with that one: pieces of the interface that stayed where they were. A clock's digits are
+/// such: paired by what they show, a 0 slid to where the next 0 was, over the digits between, and
+/// Mario Kart's clock flickered in every picture between two frames. `of_a` and `of_b` say which
+/// draws of each are asked about.
+fn standing_pairs(a: &Frame, b: &Frame, of_a: &dyn Fn(&Draw) -> bool, of_b: &dyn Fn(&Draw) -> bool) -> Vec<(usize, usize)> {
+    let place = |f: &Frame, d: &Draw| {
+        let projection = projection(f, d).filter(|p| p[6] != 0)?;
+        let mut key = key(d, false);
+        // (Its logic operation, where it has none, is whatever was left there.)
+        if key.blend >> 1 & 1 == 0 {
+            key.blend &= !0xF000;
+        }
+        Some((key, projection, position(f, d)?.map(|row| row.map(f32::to_bits))))
+    };
+    // (Several at one place, as a text and its shadow: in order, so the last first here.)
+    let mut stood: HashMap<_, Vec<usize>> = HashMap::default();
+    for i in (0..a.commands.len()).rev() {
+        if let Some(at) = draw(a, i).filter(|d| of_a(d)).and_then(|d| place(a, d)) {
+            stood.entry(at).or_default().push(i);
+        }
+    }
+    if stood.is_empty() {
+        return Vec::new();
+    }
+    let stands = |j: usize| Some((stood.get_mut(&draw(b, j).filter(|d| of_b(d)).and_then(|d| place(b, d))?)?.pop()?, j));
+    (0..b.commands.len()).filter_map(stands).collect()
+}
+
 /// Pairs the instances `bs` of one draw in frame `b` with its instances `as_` in frame `a`
 /// (command indices), and returns the movement they go with: the first of `motions` (the
 /// camera's), or another of them that leaves them clearly nearer to where they were, with the
@@ -963,7 +992,11 @@ impl Pairing {
 
         // Pairs of command indices (a, b), and the movement each draw of `b` goes with where it
         // is not the camera's.
-        let mut pairs = Vec::new();
+        let mut pairs = standing_pairs(a, b, &|d| !in_view(a, d, false), &|d| !in_view(b, d, true));
+        let (mut used_a, mut used_b) = (vec![false; a.commands.len()], vec![false; b.commands.len()]);
+        for &(i, j) in &pairs {
+            (used_a[i], used_b[j]) = (true, true);
+        }
         let mut goes_with: HashMap<usize, Motion> = HashMap::default();
         let mut pair_all = |in_a: &HashMap<Key, Vec<usize>>, in_b: &HashMap<Key, Vec<usize>>, pairs: &mut Vec<(usize, usize)>| {
             for (k, bs) in in_b {
@@ -976,9 +1009,12 @@ impl Pairing {
                 }
             }
         };
-        pair_all(&in_a, &in_b, &mut pairs);
+        if pairs.is_empty() {
+            pair_all(&in_a, &in_b, &mut pairs);
+        } else {
+            pair_all(&draws_of(a, true, &|i| used_a[i]), &draws_of(b, true, &|j| used_b[j]), &mut pairs);
+        }
         // What is left over may be things whose texture changed (an animated one).
-        let (mut used_a, mut used_b) = (vec![false; a.commands.len()], vec![false; b.commands.len()]);
         for &(i, j) in &pairs {
             (used_a[i], used_b[j]) = (true, true);
         }
@@ -2023,6 +2059,25 @@ pub(crate) mod tests {
         let (a, b) = (plates(270.0), plates(235.0));
         let starts: Vec<f32> = blended_x(&Pairing::new(&a, &b, None), &a, &b, 0.0).iter().map(|p| p.0).collect();
         assert_eq!(starts, [270.0, 265.0]);
+    }
+
+    #[test]
+    fn a_clocks_digits_change_where_they_are() {
+        // From 09.9 to 10.0, each digit a texture of its own, a place apart.
+        let clock = |digits: [u64; 3], x: f32| {
+            let mut f = frame(&[(0, x), (0, x + 20.0), (0, x + 40.0)]);
+            for (i, digit) in digits.into_iter().enumerate() {
+                let Command::Draw(d) = &mut f.commands[i] else { unreachable!() };
+                d.textures[0].id = digit;
+                let regs = d.blocks.xf_regs as usize;
+                f.consts[regs + PROJECTION_TYPE] = 1;
+            }
+            f
+        };
+        let halfway = |a: &Frame, b: &Frame| blended_x(&Pairing::new(a, b, None), a, b, 0.5).iter().map(|p| p.0).collect::<Vec<_>>();
+        assert_eq!(halfway(&clock([10, 9, 9], 0.0), &clock([1, 10, 10], 0.0)), [0.0, 20.0, 40.0]);
+        // A clock that slides, its digits the same, slides whole.
+        assert_eq!(halfway(&clock([1, 2, 3], 0.0), &clock([1, 2, 3], 8.0)), [4.0, 24.0, 44.0]);
     }
 
     #[test]

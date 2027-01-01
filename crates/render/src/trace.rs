@@ -516,6 +516,11 @@ pub struct Options {
     /// How many paths a pixel's light from around is the average of, 1 to 4 (a development aid,
     /// `SB4_PT_PATHS`: one, unless set).
     pub paths: u32,
+    /// The scale of the game's world: how tall its hero is, over the Galaxies' (the distances in
+    /// pathtrace.wgsl are told in theirs).
+    pub world: f32,
+    /// The game is seen from the side, its levels cut open to be looked into (`CUT_OPEN` there).
+    pub from_the_side: bool,
     /// The light from around is traced for one pixel of each `rate` by `rate` (1 or 2).
     pub rate: u32,
     /// What to show instead of the light, a development aid (`SB4_PT_DEBUG`, see `cs_direct`),
@@ -1936,7 +1941,7 @@ impl Tracer {
             height: rows,
             frame: self.frame as u32,
             bounces: options.bounces,
-            paths: options.paths.clamp(1, 4),
+            paths: options.paths.clamp(1, 4) | ((options.world * 65536.0) as u32).clamp(1, (1 << 27) - 1) << 4 | u32::from(options.from_the_side) << 31,
             flags,
             records: scene.records.len() as u32,
             corners,

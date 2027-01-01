@@ -11,9 +11,11 @@ mod modules;
 mod os;
 pub mod pad;
 mod port;
+pub mod sound;
+pub mod text;
 
 pub use os::{os_panic, os_report};
-pub use port::{Code, Port, Taken};
+pub use port::{Code, Offers, Port, Taken};
 pub use sb4_hw::sched;
 pub use sb4_runtime::Cpu;
 /// What the player does, for games that answer some of it themselves.
@@ -86,7 +88,9 @@ struct Options {
     /// Development aid: a second player, whose remote points here from a frame on, and the
     /// buttons it holds.
     points2: Vec<(u64, [f32; 2])>,
-    holds2: Vec<Hold>,
+    /// (`--hold2`, `--hold3`, `--hold4`; `--stick2`… hold their Nunchuks' sticks.)
+    holds2: [Vec<Hold>; 3],
+    sticks2: [Vec<(u64, [f32; 2])>; 3],
     /// Development aid: the frame at which the second player leaves again.
     leave2: Option<u64>,
     /// Development aid: print the graphics commands of these frames.
@@ -120,7 +124,7 @@ struct Hold {
 impl Options {
     /// A second player is scripted (`--point2`, `--hold2`).
     fn second_player(&self) -> bool {
-        !self.points2.is_empty() || !self.holds2.is_empty()
+        !self.points2.is_empty() || self.holds2.iter().any(|h| !h.is_empty()) || self.sticks2.iter().any(|s| !s.is_empty())
     }
 
     /// The run is meant to go the same, frame for frame, each time it is made (scripted, sent to a
@@ -209,7 +213,8 @@ fn parse_options() -> Result<Options, String> {
         points: Vec::new(),
         sticks: Vec::new(),
         points2: Vec::new(),
-        holds2: Vec::new(),
+        holds2: Default::default(),
+        sticks2: Default::default(),
         leave2: None,
         trace_gx: None,
         aspect: None,
@@ -234,7 +239,8 @@ fn parse_options() -> Result<Options, String> {
             "--point" => options.points.push(parse_point(&value()?)?),
             "--stick" => options.sticks.push(parse_stick(&value()?)?),
             "--point2" => options.points2.push(parse_point(&value()?)?),
-            "--hold2" => options.holds2.push(parse_hold(&value()?)?),
+            "--hold2" | "--hold3" | "--hold4" => options.holds2[(arg.as_bytes()[6] - b'2') as usize].push(parse_hold(&value()?)?),
+            "--stick2" | "--stick3" | "--stick4" => options.sticks2[(arg.as_bytes()[7] - b'2') as usize].push(parse_stick(&value()?)?),
             "--leave2" => {
                 let text = value()?;
                 let frame = text.strip_prefix(['f', 'F']).and_then(|f| f.parse().ok());
@@ -497,8 +503,25 @@ fn hold_first(bits: u32, on: bool) -> u32 {
 /// A hold of the second player's buttons begins (`on`) or ends; what is held then.
 fn hold_second(bits: u32, on: bool) -> u32 {
     static COUNTS: Mutex<[u32; 32]> = Mutex::new([0; 32]);
-    count_held(&COUNTS, bits, on, sb4_input::hold_second)
+    count_held(&COUNTS, bits, on, |held| match sb4_settings::profile().co_star {
+        true => sb4_input::hold_second(held),
+        false => sb4_input::hold_player(1, held & !(SPIN | NUNCHUK_SPIN), held & SPIN != 0),
+    })
 }
+
+/// The same for the third and the fourth player.
+fn hold_third(bits: u32, on: bool) -> u32 {
+    static COUNTS: Mutex<[u32; 32]> = Mutex::new([0; 32]);
+    count_held(&COUNTS, bits, on, |held| sb4_input::hold_player(2, held & !(SPIN | NUNCHUK_SPIN), held & SPIN != 0))
+}
+
+fn hold_fourth(bits: u32, on: bool) -> u32 {
+    static COUNTS: Mutex<[u32; 32]> = Mutex::new([0; 32]);
+    count_held(&COUNTS, bits, on, |held| sb4_input::hold_player(3, held & !(SPIN | NUNCHUK_SPIN), held & SPIN != 0))
+}
+
+/// The holds of the second, the third and the fourth player.
+const HOLDERS: [fn(u32, bool) -> u32; 3] = [hold_second, hold_third, hold_fourth];
 
 /// Holds the scripted buttons from their frame for their number of frames.
 fn script_holds(holds: &[Hold], shown: Arc<AtomicU64>, what: &'static str, change: fn(u32, bool) -> u32) {
@@ -1046,6 +1069,12 @@ impl sb4_render::MenuHost for MenuHost {
         if sound(after) != sound(before) {
             self.sound.apply(&after.audio);
         }
+        // The game's own mix of its music and its effects, where it has them apart.
+        let mix = |s: &sb4_settings::Settings| (s.audio.music_volume, s.audio.effects_volume);
+        if mix(after) != mix(before) {
+            sound::VOLUMES.set(after.audio.music_volume, after.audio.effects_volume, Instant::now());
+        }
+        text::set_speed(after.play.text_speed);
         // The texture pack switched on or off (or, should the settings come to name another
         // folder, that one): read, and in place at once.
         let pack = |s: &sb4_settings::Settings| (s.graphics.texture_pack, s.graphics.texture_pack_folder.clone());
@@ -1146,13 +1175,13 @@ impl sb4_render::MenuHost for MenuHost {
 /// Plays the game's sound on the output device chosen in the launcher, at its master volume,
 /// unless the run is muted, windowless or scripted (without `--sound`); and writes it to
 /// `--dump-audio`'s file. The music and effects volumes are the game's own to apply: its
-/// sound system is given them ([`Port::sound_starts`]), so the sound arrives here with them in it,
+/// sound system is given them ([`sound::VOLUMES`]), so the sound arrives here with them in it,
 /// and the file has them too. The settings menu's sounds are played over it, at the effects
 /// volume; the file gets them as well, like the game's sound without the master volume.
 fn start_sound(options: &Options, audio: &sb4_settings::AudioSettings) -> Result<Arc<Sound>, String> {
     let scripted = options.scripted() && !options.sound;
     let silent = options.mute || options.headless || scripted || options.hdr_calibration;
-    port().sound_starts(audio);
+    sound::VOLUMES.start(audio.music_volume, audio.effects_volume);
     let wanted = sb4_audio::output::Settings {
         volume: audio.master_volume,
         effects: audio.effects_volume,
@@ -1493,6 +1522,8 @@ pub fn run(game: &'static dyn Port) -> ExitCode {
     sb4_input::set_wheel_game(game.pads().is_some_and(|pads| pads.wheel));
     // And its own controls, defaults and rows in the menus.
     sb4_settings::set_profile(sb4_settings::Profile::of(game.code().game_id));
+    sb4_look::settings::set_offers(game.offers());
+    sb4_settings::set_music_as_made(!game.offers().launcher);
     // The system's language, for the settings' Automatic, before the game's is chosen.
     sb4_look::read_system_language();
     // AMD Anti-Lag on Linux: Mesa before 26.3 has it as a Vulkan layer of its own, which is off
@@ -1508,7 +1539,7 @@ pub fn run(game: &'static dyn Port) -> ExitCode {
     let options = match parse_options() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN NSPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2 <button>:<frames>@f<frame>]... [--leave2 f<frame>] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--timeout <s>] [--until <frame>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q] {}", port().usage());
+            eprintln!("error: {e}\nusage: sb4-game [--settings <file>] [--press <button>@<s>|<button>@f<frame> (button: A B 1 2 + - UP DOWN LEFT RIGHT Z C SPIN NSPIN)]... [--point <x>,<y>@f<frame>]... [--stick <x>,<y>@f<frame>]... [--hold <button>:<frames>@f<frame>]... [--point2 <x>,<y>@f<frame>]... [--hold2|3|4 <button>:<frames>@f<frame>]... [--stick2|3|4 <x>,<y>@f<frame>]... [--leave2 f<frame>] [--disc <folder with sys and files>] [--nand <dir>] [--mod <folder>]... [--timeout <s>] [--until <frame>] [--headless] [--mute] [--sound] [--dump-audio <file.wav>] [--scale <0.25-8>] [--vsync] [--dump-frames <dir> [--dump-every <n>] [--dump-from <frame>] [--dump-to <frame>] [--dump-blend <0-1>] [--dump-between <n>]] [--replay <folder|file.dff>] [--vk-validation] [--background] [--frame-log <file.csv>] [--trace-gx <frame>[-<last>]] [--aspect <w:h>] [--window <w>x<h>] [--overlay <off|fps|dev>] [--from-launcher <launcher's process id>] [-v|-vv|-q] {}", port().usage());
             return ExitCode::FAILURE;
         }
     };
@@ -1555,7 +1586,12 @@ pub fn run(game: &'static dyn Port) -> ExitCode {
     if options.scripted() {
         sb4_input::scripted_only();
         script_holds(&options.holds, shown.clone(), "hold", hold_first);
-        script_holds(&options.holds2, shown.clone(), "hold by the second player", hold_second);
+        script_holds(&options.holds2[0], shown.clone(), "hold by the second player", hold_second);
+        script_holds(&options.holds2[1], shown.clone(), "hold by the third player", hold_third);
+        script_holds(&options.holds2[2], shown.clone(), "hold by the fourth player", hold_fourth);
+        script_positions(&options.sticks2[0], shown.clone(), "second player's stick", |at| sb4_input::stick_player(1, at));
+        script_positions(&options.sticks2[1], shown.clone(), "third player's stick", |at| sb4_input::stick_player(2, at));
+        script_positions(&options.sticks2[2], shown.clone(), "fourth player's stick", |at| sb4_input::stick_player(3, at));
         script_positions(&options.points2, shown.clone(), "second pointer", |at| sb4_input::point_second(Some(at)));
         if let Some(frame) = options.leave2 {
             // After the last thing the second player is told to do, or it would come back.
@@ -1656,6 +1692,7 @@ pub fn run(game: &'static dyn Port) -> ExitCode {
     // skip them from memory, as the game's own code, where the player wants them.
     let keep_intro = !code.intro.is_empty() && !settings.play.skip_intro;
     sb4_look::settings::INTRO_SKIPPABLE.store(!code.intro.is_empty(), Ordering::Relaxed);
+    text::set_speed(settings.play.text_speed);
     if mod_memory > 0 || port().loads_modules() || keep_intro {
         let text = dol.sections.iter().filter(|s| s.kind == sb4_dol::SectionKind::Text).map(|s| (s.address, dol.section_bytes(s).to_vec())).collect();
         let modules = code.modules.iter().map(|&(address, bytes)| (address, bytes.to_vec())).collect();

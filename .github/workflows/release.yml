@@ -105,9 +105,12 @@ jobs:
 
             New in this version:
 
-            - Fixed a cause of sound breaking up.
-            - The motion sensors of PlayStation and Switch gamepads are read.
-            - The upscalers of NVIDIA (DLSS), AMD (FSR) and Intel (XeSS) can be chosen when setting up on Windows, each fetched from its maker once you accept its licence; F2 turns them on.
+            - Two can play the multiplayer games, each with a gamepad or a Wii Remote of their own.
+            - The settings (F2) show only what this game has, and all of it works: the game's language.
+            - The sounds the game plays from the Wii Remote's speaker are heard.
+            - Clocks and counters no longer lose digits for a moment on screens faster than 60 Hz.
+            - Your save is backed up before the game writes over it (see the README).
+            - The Wii recomps' own icon.
 
             Nothing of the game comes with it: it is built on your PC from your own copy (RB7E54), about 15 minutes the first time. How to play it is in the README.
 

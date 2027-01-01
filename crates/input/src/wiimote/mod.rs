@@ -13,8 +13,8 @@
 //! in the records its controller library would have made (`crate::kpad`), which here carry the
 //! remote's own acceleration instead of a made-up one.
 //!
-//! Up to two remotes are read: the first found is the first player's, and the second is the
-//! second player's while the settings give that player a Wii Remote.
+//! As many remotes are read as the settings have players for them, up to four, in the order they are
+//! found.
 
 #[cfg(target_os = "macos")]
 mod darwin;
@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// How many remotes are read.
-pub const REMOTES: usize = 2;
+pub const REMOTES: usize = 4;
 
 /// How many reports' movement is kept between two reads of a remote: more than come between
 /// two frames of a game that runs slowly. Older ones are dropped.

@@ -6,8 +6,12 @@
 //! before a play session, and again when the last one of the run is over an hour old. The
 //! newest few are kept. The launcher lists them with its own and restores any of them.
 //!
+//! A game that names no save file has every file of its data folder kept so, each in a folder of
+//! its own name (`saves/slot_0.sav/`), but for its picture and the console's mail.
+//!
 //! Nothing here can fail a save: a backup that cannot be made is reported and left out.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -24,73 +28,98 @@ const AGAIN_AFTER: Duration = Duration::from_secs(3600);
 pub struct SaveBackups {
     /// The folder the backups go in.
     dir: PathBuf,
-    /// The save's path in the console's storage.
+    /// The save's path in the console's storage, or its folder's.
     guest_path: String,
-    /// When this run last made one.
-    last: Mutex<Option<Instant>>,
+    /// `guest_path` is the folder of the saves, each with a folder of backups of its own.
+    whole_folder: bool,
+    /// When this run last made one, of each file by its folder of backups.
+    last: Mutex<HashMap<PathBuf, Instant>>,
 }
 
 impl SaveBackups {
     pub fn new(dir: PathBuf, guest_path: &str) -> SaveBackups {
-        SaveBackups { dir, guest_path: guest_path.to_string(), last: Mutex::new(None) }
+        SaveBackups { dir, guest_path: guest_path.to_string(), whole_folder: false, last: Mutex::default() }
     }
 
-    /// Whether `guest_path` is the save these backups are of.
+    /// Backups of every save in the folder `guest_folder`.
+    pub fn of_folder(dir: PathBuf, guest_folder: &str) -> SaveBackups {
+        SaveBackups { whole_folder: true, ..SaveBackups::new(dir, guest_folder) }
+    }
+
+    /// The folder the backups of `guest_path` go in, if it is a save these are of.
+    fn folder(&self, guest_path: &str) -> Option<PathBuf> {
+        let path = guest_path.trim_end_matches('/');
+        if !self.whole_folder {
+            return path.eq_ignore_ascii_case(&self.guest_path).then(|| self.dir.clone());
+        }
+        let inside = path.get(..self.guest_path.len()).filter(|start| start.eq_ignore_ascii_case(&self.guest_path));
+        let name = inside.and_then(|_| path[self.guest_path.len()..].strip_prefix('/'))?.to_ascii_lowercase();
+        // The picture the console's menu shows, and the mail and downloads of WiiConnect24.
+        if name.is_empty() || name == "banner.bin" || name.ends_with(".vff") {
+            return None;
+        }
+        // (As a host file's name: a game may use what Windows does not.)
+        let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._- ".contains(c) { c } else { '_' }).collect();
+        Some(self.dir.join(safe.trim_matches(['.', ' '])))
+    }
+
+    /// Whether `guest_path` is a save these backups are of.
     pub fn covers(&self, guest_path: &str) -> bool {
-        guest_path.trim_end_matches('/').eq_ignore_ascii_case(&self.guest_path)
+        self.folder(guest_path).is_some()
     }
 
-    /// The save is about to change from `old` to `new`: keeps `old`, if it is due.
-    pub fn before_overwrite(&self, old: &[u8], new: &[u8]) {
-        self.before_overwrite_at(old, new, Instant::now(), &stamp_now());
+    /// The save `guest_path` is about to change from `old` to `new`: keeps `old`, if it is due.
+    pub fn before_overwrite(&self, guest_path: &str, old: &[u8], new: &[u8]) {
+        self.before_overwrite_at(guest_path, old, new, Instant::now(), &stamp_now());
     }
 
-    fn before_overwrite_at(&self, old: &[u8], new: &[u8], now: Instant, stamp: &str) {
+    fn before_overwrite_at(&self, guest_path: &str, old: &[u8], new: &[u8], now: Instant, stamp: &str) {
+        let Some(dir) = self.folder(guest_path) else { return };
         let mut last = self.last.lock().unwrap();
         // Nothing to keep of a save just created (nor, for the hour after, of what this run
         // makes of it), or of one written again as it is.
         if old.is_empty() {
-            *last = Some(now);
+            last.insert(dir, now);
             return;
         }
         if old == new {
             return;
         }
-        if last.is_some_and(|at| now.saturating_duration_since(at) < AGAIN_AFTER) {
+        if last.get(&dir).is_some_and(|&at| now.saturating_duration_since(at) < AGAIN_AFTER) {
             return;
         }
-        match self.write(old, stamp) {
+        match write(&dir, old, stamp) {
             Ok(path) => {
-                *last = Some(now);
                 eprintln!("[save] the save as it was is kept as {}", path.display());
-                prune(&self.dir, KEPT);
+                prune(&dir, KEPT);
+                last.insert(dir, now);
             }
-            Err(e) => eprintln!("[save] no backup of the save could be made in {}: {e}", self.dir.display()),
+            Err(e) => eprintln!("[save] no backup of the save could be made in {}: {e}", dir.display()),
         }
     }
+}
 
-    /// Writes `bytes` whole under a name of its own: beside, flushed, then renamed.
-    fn write(&self, bytes: &[u8], stamp: &str) -> io::Result<PathBuf> {
-        fs::create_dir_all(&self.dir)?;
-        let mut path = self.dir.join(format!("{PREFIX}{stamp}.bin"));
-        let mut again = 2;
-        while path.exists() {
-            path = self.dir.join(format!("{PREFIX}{stamp}-{again}.bin"));
-            again += 1;
-        }
-        let beside = path.with_extension("bin.new");
-        let written = (|| {
-            let mut file = fs::File::create(&beside)?;
-            file.write_all(bytes)?;
-            file.sync_all()?;
-            drop(file);
-            fs::rename(&beside, &path)
-        })();
-        if written.is_err() {
-            let _ = fs::remove_file(&beside);
-        }
-        written.map(|()| path)
+/// Writes `bytes` whole under a name of its own: beside, flushed, then renamed.
+fn write(dir: &Path, bytes: &[u8], stamp: &str) -> io::Result<PathBuf> {
+    fs::create_dir_all(dir)?;
+    let mut path = dir.join(format!("{PREFIX}{stamp}.bin"));
+    let mut again = 2;
+    while path.exists() {
+        path = dir.join(format!("{PREFIX}{stamp}-{again}.bin"));
+        again += 1;
     }
+    let beside = path.with_extension("bin.new");
+    let written = (|| {
+        let mut file = fs::File::create(&beside)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&beside, &path)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&beside);
+    }
+    written.map(|()| path)
 }
 
 /// Whether `name` is one of these backups: the prefix, `YYYYMMDD-HHMMSS`, perhaps `-N`, `.bin`.
@@ -125,7 +154,7 @@ pub(crate) fn prune_oldest(dir: &Path, kept: usize, ours: fn(&str) -> bool) {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let written = e.metadata().ok()?.modified().ok()?;
-            ours(&name).then(|| (written, name.len(), name))
+            ours(&name).then_some((written, name.len(), name))
         })
         .collect();
     files.sort();
@@ -231,16 +260,16 @@ mod tests {
         assert!(backups.covers(SAVE) && !backups.covers("/title/00010000/53423445/data/banner.bin"));
         let start = Instant::now();
         // A save being created has nothing before it; one written again as it is, nothing new.
-        backups.before_overwrite_at(b"same", b"same", start, "20261214-101500");
+        backups.before_overwrite_at(SAVE, b"same", b"same", start, "20261214-101500");
         assert!(names(&dir).is_empty());
-        backups.before_overwrite_at(b"before", b"after", start, "20261214-101500");
+        backups.before_overwrite_at(SAVE, b"before", b"after", start, "20261214-101500");
         assert_eq!(names(&dir), ["playing-20261214-101500.bin"]);
         assert_eq!(fs::read(dir.join("playing-20261214-101500.bin")).unwrap(), b"before");
         // The saves that follow in the same hour of the same run are not kept one by one,
-        backups.before_overwrite_at(b"after", b"later", start + Duration::from_secs(1800), "20261214-104500");
+        backups.before_overwrite_at(SAVE, b"after", b"later", start + Duration::from_secs(1800), "20261214-104500");
         assert_eq!(names(&dir).len(), 1);
         // but an hour on, the save as it is then is.
-        backups.before_overwrite_at(b"later", b"latest", start + Duration::from_secs(3601), "20261214-111501");
+        backups.before_overwrite_at(SAVE, b"later", b"latest", start + Duration::from_secs(3601), "20261214-111501");
         assert_eq!(names(&dir), ["playing-20261214-101500.bin", "playing-20261214-111501.bin"]);
         assert_eq!(fs::read(dir.join("playing-20261214-111501.bin")).unwrap(), b"later");
         let _ = fs::remove_dir_all(&dir);
@@ -252,11 +281,11 @@ mod tests {
         let backups = SaveBackups::new(dir.clone(), SAVE);
         let start = Instant::now();
         // The game makes its save (nothing was there), then saves again a moment later.
-        backups.before_overwrite_at(b"", b"new", start, "20261214-101500");
-        backups.before_overwrite_at(b"new", b"newer", start + Duration::from_secs(5), "20261214-101505");
+        backups.before_overwrite_at(SAVE, b"", b"new", start, "20261214-101500");
+        backups.before_overwrite_at(SAVE, b"new", b"newer", start + Duration::from_secs(5), "20261214-101505");
         assert!(names(&dir).is_empty());
         // An hour into the session there is something worth keeping.
-        backups.before_overwrite_at(b"newer", b"newest", start + Duration::from_secs(3700), "20261214-111640");
+        backups.before_overwrite_at(SAVE, b"newer", b"newest", start + Duration::from_secs(3700), "20261214-111640");
         assert_eq!(names(&dir), ["playing-20261214-111640.bin"]);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -265,8 +294,8 @@ mod tests {
     fn a_second_backup_of_the_same_second_gets_a_name_of_its_own() {
         let dir = temp("second");
         let now = Instant::now();
-        SaveBackups::new(dir.clone(), SAVE).before_overwrite_at(b"one", b"x", now, "20261214-101500");
-        SaveBackups::new(dir.clone(), SAVE).before_overwrite_at(b"two", b"x", now, "20261214-101500");
+        SaveBackups::new(dir.clone(), SAVE).before_overwrite_at(SAVE, b"one", b"x", now, "20261214-101500");
+        SaveBackups::new(dir.clone(), SAVE).before_overwrite_at(SAVE, b"two", b"x", now, "20261214-101500");
         assert_eq!(names(&dir), ["playing-20261214-101500-2.bin", "playing-20261214-101500.bin"]);
         assert_eq!(fs::read(dir.join("playing-20261214-101500.bin")).unwrap(), b"one");
         assert_eq!(fs::read(dir.join("playing-20261214-101500-2.bin")).unwrap(), b"two");
@@ -285,14 +314,13 @@ mod tests {
         // Each run of the game makes one: fourteen runs, a minute apart.
         for run in 0..14u8 {
             let stamp = format!("20261214-10{run:02}00");
-            let backups = SaveBackups { dir: dir.clone(), guest_path: SAVE.into(), last: Mutex::new(None) };
-            let path = backups.write(&[run], &stamp).unwrap();
+            let path = write(&dir, &[run], &stamp).unwrap();
             fs::File::options().write(true).open(&path).unwrap().set_modified(clock - Duration::from_secs(3600) + Duration::from_secs(60 * run as u64)).unwrap();
             prune(&dir, KEPT);
         }
         // A fifteenth, by a clock that has been put back a year meanwhile: by its name the
         // oldest of all, but the one just written, and kept.
-        SaveBackups::new(dir.clone(), SAVE).before_overwrite_at(b"latest", b"x", now, "20251214-100000");
+        SaveBackups::new(dir.clone(), SAVE).before_overwrite_at(SAVE, b"latest", b"x", now, "20251214-100000");
         let kept = names(&dir);
         let playing: Vec<&String> = kept.iter().filter(|n| is_backup(n)).collect();
         assert_eq!(playing.len(), KEPT);
@@ -302,6 +330,26 @@ mod tests {
         for other in ["automatic-20200101-000000.bin", "by-hand-20200101-000000.bin", "notes.txt", "playing-old.bin"] {
             assert!(kept.iter().any(|n| n == other), "{other} was not touched");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_whole_folder_keeps_each_save_apart() {
+        let dir = temp("folder");
+        let backups = SaveBackups::of_folder(dir.clone(), "/title/00010000/534f4a45/data");
+        let of = |name: &str| format!("/title/00010000/534f4a45/data/{name}");
+        for not in ["", "banner.bin", "wc24dl.vff", "WC24SCR.VFF"] {
+            assert!(!backups.covers(&of(not)), "{not}");
+        }
+        assert!(!backups.covers("/title/00010000/534f4a45/data") && !backups.covers("/title/00010000/534f4a45/database/x") && !backups.covers("/tmp/x"));
+        let now = Instant::now();
+        backups.before_overwrite_at(&of("slot_0.sav"), b"one", b"x", now, "20261214-101500");
+        backups.before_overwrite_at(&of("slot_1.sav"), b"two", b"x", now, "20261214-101500");
+        backups.before_overwrite_at(&of("slot_0.sav"), b"x", b"y", now, "20261214-101600");
+        backups.before_overwrite_at(&of("a/b:c"), b"deep", b"y", now, "20261214-101600");
+        assert_eq!(names(&dir), ["a_b_c", "slot_0.sav", "slot_1.sav"]);
+        assert_eq!(names(&dir.join("slot_0.sav")), ["playing-20261214-101500.bin"]);
+        assert_eq!(fs::read(dir.join("slot_1.sav").join("playing-20261214-101500.bin")).unwrap(), b"two");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -329,8 +377,8 @@ mod tests {
         let blocked = temp("blocked");
         fs::write(&blocked, b"in the way").unwrap();
         let backups = SaveBackups::new(blocked.clone(), SAVE);
-        backups.before_overwrite_at(b"before", b"after", Instant::now(), "20261214-101500");
-        assert!(backups.last.lock().unwrap().is_none(), "tried again at the next save");
+        backups.before_overwrite_at(SAVE, b"before", b"after", Instant::now(), "20261214-101500");
+        assert!(backups.last.lock().unwrap().is_empty(), "tried again at the next save");
         let _ = fs::remove_file(&blocked);
     }
 }

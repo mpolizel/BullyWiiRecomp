@@ -21,10 +21,8 @@ pub struct Gamepads {
     empty_since: [Option<Instant>; 4],
     /// The slots that had a gamepad at the last look (for the log).
     there: [bool; 4],
-    /// How hard the motors run, 0 (off) to 1, and the slot that runs at a level of its own
-    /// (the second player's).
-    level: f32,
-    second: Option<(usize, f32)>,
+    /// How hard each slot's motor runs, 0 (off) to 1.
+    levels: [f32; 4],
 }
 
 /// The Wii Remote has one small motor: a firm buzz, mostly on the high-frequency side.
@@ -34,7 +32,7 @@ fn vibration(level: f32) -> XINPUT_VIBRATION {
 }
 
 /// The slot of the gamepad [`Gamepads::read`] gave this name, if it was one of XInput's.
-pub fn slot_of(name: &str) -> Option<usize> {
+fn slot_of(name: &str) -> Option<usize> {
     name.strip_prefix(NAME)?.parse::<usize>().ok()?.checked_sub(1).filter(|&slot| slot < 4)
 }
 
@@ -49,17 +47,23 @@ impl Default for Gamepads {
 
 impl Gamepads {
     pub fn new() -> Self {
-        Self { get_state: get_state_ex().unwrap_or(XInputGetState), empty_since: [None; 4], there: [false; 4], level: 0.0, second: None }
+        Self { get_state: get_state_ex().unwrap_or(XInputGetState), empty_since: [None; 4], there: [false; 4], levels: [0.0; 4] }
     }
 
-    /// Runs the motors of every gamepad at `level` (0 is off, 1 the full buzz), but for the
-    /// one in the slot `second` names, which runs at the level given with it (the second
-    /// player's, shaken by the second player's remote, not the first player's).
-    pub fn rumble(&mut self, level: f32, second: Option<(usize, f32)>) {
-        if level == self.level && second == self.second {
+    /// Runs the motors of every gamepad at `level` (0 is off, 1 the full buzz), but for
+    /// those `others` names, which run at the level given with them (another player's, shaken by
+    /// that player's remote, not the first player's).
+    pub fn rumble(&mut self, level: f32, others: &[(String, f32)]) {
+        let mut levels = [level; 4];
+        for (name, level) in others {
+            if let Some(slot) = slot_of(name) {
+                levels[slot] = *level;
+            }
+        }
+        if levels == self.levels {
             return;
         }
-        (self.level, self.second) = (level, second);
+        self.levels = levels;
         for slot in 0..4 {
             if self.empty_since[slot].is_none() {
                 unsafe { XInputSetState(slot as u32, &vibration(self.level_of(slot))) };
@@ -69,10 +73,7 @@ impl Gamepads {
 
     /// How hard the motor of the gamepad in `slot` runs.
     fn level_of(&self, slot: usize) -> f32 {
-        match self.second {
-            Some((second, level)) if second == slot => level,
-            _ => self.level,
-        }
+        self.levels[slot]
     }
 
     /// Adds every connected gamepad to `out`. XInput says nothing of what a pad is: each is

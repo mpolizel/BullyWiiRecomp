@@ -13,7 +13,7 @@ fn main() {
     println!("cargo::rerun-if-env-changed=SB4_PORT");
     println!("cargo::rerun-if-changed=build.rs");
     if std::env::var_os("CARGO_FEATURE_GUI").is_some() {
-        // (Another game's program: the Recomp Launcher "R", tools/port/recomp.ico.)
+        // (Another game's program: the Wii recomps' "Rii", tools/port/recomp.ico.)
         let port = std::env::var_os("SB4_PORT").is_some_and(|port| !port.is_empty());
         icon_resource::embed(std::path::Path::new(if port { "../port/recomp.ico" } else { "setup-icon.ico" }));
     }

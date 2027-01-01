@@ -2032,6 +2032,11 @@ fn written(color: vec4<f32>) -> vec4<f32> {
     if ((sp_calpha() & 256u) != 0u) {
         c.a = f32(bpr(0x42u) & 255u) / 255.0;
     }
+    if ((bpr(0x43u) >> 31u) != 0u && (bpr(0x41u) & 0xF003u) == 0x7002u) {
+        // The low six bits of blue are the alpha of what is there (RGBA6_BELOW, stream.rs).
+        let low = u32(round(c.b * 255.0)) & 63u;
+        c.a = f32((low << 2u) | (low >> 4u)) / 255.0;
+    }
     if ((pc.native_lod & 0x10000u) != 0u) {
         // Cut to six bits, and read back as the framebuffer gives them: the top two again below.
         let six = vec4<u32>(round(c * 255.0)) >> vec4<u32>(2u);

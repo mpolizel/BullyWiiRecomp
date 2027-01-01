@@ -11,6 +11,7 @@ use sb4_settings::{FAST_FORWARD_SPEEDS, InBackground, Language, Region, TextSpee
 
 impl Pages<'_> {
     pub fn game(&mut self, ui: &Ui, cx: &Cx, rows: &mut Rows, host: &Host) {
+        let offers = crate::settings::offers();
         let play = &mut self.settings.play;
 
         rows.heading(ui, cx, "Window");
@@ -27,36 +28,38 @@ impl Pages<'_> {
         };
         rows.note(ui, cx, note, color::FAINT());
 
-        rows.space(8.0);
-        rows.heading(ui, cx, "Language");
-        // The languages the version has, after Automatic. A version with one says so, and is no
-        // choice; and a choice made for another version is not written over: it comes back with
-        // that version (meanwhile the one played in is shown).
-        let region = host.region;
-        let languages = region.languages();
-        if languages.is_empty() {
-            let name = match region {
-                Region::Asia => "Traditional Chinese",
-                _ => "Japanese",
-            };
-            page::choice_row(ui, cx, rows, "Game language", "language", &[name], Some(0), false);
-            rows.note(ui, cx, "This version of the game has one language.", color::FAINT());
-        } else {
-            let languages: Vec<Language> = std::iter::once(Language::Automatic).chain(languages.iter().copied()).collect();
-            // Automatic says which it comes to here: "Automatic (Español)".
-            let automatic = format!("Automatic ({})", region.language(Language::Automatic).label);
-            let items: Vec<String> = languages.iter().map(|l| if *l == Language::Automatic { automatic.clone() } else { l.label().to_string() }).collect();
-            let played = region.language(play.language);
-            let current = languages.iter().position(|l| *l == play.language).or_else(|| languages.iter().skip(1).position(|l| region.language(*l) == played).map(|i| i + 1));
-            // A list: Europe's six do not fit side by side on a small window.
-            let control = rows.labeled(ui, cx, "Game language", true);
-            let keys = rows.keys();
-            let label = current.and_then(|i| items.get(i)).cloned().unwrap_or_default();
-            if let Some(i) = page::dropdown(self.popup, self.picked, ui, cx, control, Id::new("language"), &label, items, current, keys) {
-                play.language = languages[i];
+        if offers.language {
+            rows.space(8.0);
+            rows.heading(ui, cx, "Language");
+            // The languages the version has, after Automatic. A version with one says so, and is no
+            // choice; and a choice made for another version is not written over: it comes back with
+            // that version (meanwhile the one played in is shown).
+            let region = host.region;
+            let languages = region.languages();
+            if languages.is_empty() {
+                let name = match region {
+                    Region::Asia => "Traditional Chinese",
+                    _ => "Japanese",
+                };
+                page::choice_row(ui, cx, rows, "Game language", "language", &[name], Some(0), false);
+                rows.note(ui, cx, "This version of the game has one language.", color::FAINT());
+            } else {
+                let languages: Vec<Language> = std::iter::once(Language::Automatic).chain(languages.iter().copied()).collect();
+                // Automatic says which it comes to here: "Automatic (Español)".
+                let automatic = format!("Automatic ({})", region.language(Language::Automatic).label);
+                let items: Vec<String> = languages.iter().map(|l| if *l == Language::Automatic { automatic.clone() } else { l.label().to_string() }).collect();
+                let played = region.language(play.language);
+                let current = languages.iter().position(|l| *l == play.language).or_else(|| languages.iter().skip(1).position(|l| region.language(*l) == played).map(|i| i + 1));
+                // A list: Europe's six do not fit side by side on a small window.
+                let control = rows.labeled(ui, cx, "Game language", true);
+                let keys = rows.keys();
+                let label = current.and_then(|i| items.get(i)).cloned().unwrap_or_default();
+                if let Some(i) = page::dropdown(self.popup, self.picked, ui, cx, control, Id::new("language"), &label, items, current, keys) {
+                    play.language = languages[i];
+                }
+                let language = play.language;
+                host.next_start(ui, cx, rows, |r| region.language(r.play.language) != region.language(language), "The language changes the next time the game starts.");
             }
-            let language = play.language;
-            host.next_start(ui, cx, rows, |r| region.language(r.play.language) != region.language(language), "The language changes the next time the game starts.");
         }
 
         if crate::settings::INTRO_SKIPPABLE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -68,23 +71,27 @@ impl Pages<'_> {
             host.next_start(ui, cx, rows, |r| r.play.skip_intro != skip, "This changes the next time the game starts.");
         }
 
-        rows.space(8.0);
-        rows.heading(ui, cx, "Text");
-        let speeds = TextSpeed::ALL;
-        let labels: Vec<&str> = speeds.iter().map(|t| t.label()).collect();
-        let current = speeds.iter().position(|t| *t == play.text_speed);
-        if let Some(i) = page::choice_row(ui, cx, rows, "Text speed", "text_speed", &labels, current, true) {
-            play.text_speed = speeds[i];
+        if offers.text_speed {
+            rows.space(8.0);
+            rows.heading(ui, cx, "Text");
+            let speeds = TextSpeed::ALL;
+            let labels: Vec<&str> = speeds.iter().map(|t| t.label()).collect();
+            let current = speeds.iter().position(|t| *t == play.text_speed);
+            if let Some(i) = page::choice_row(ui, cx, rows, "Text speed", "text_speed", &labels, current, true) {
+                play.text_speed = speeds[i];
+            }
+            rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT());
         }
-        rows.note(ui, cx, "How fast the words appear when someone talks.", color::FAINT());
 
-        rows.space(8.0);
-        rows.heading(ui, cx, "Discord");
-        page::switch_row(ui, cx, rows, "Discord status", "discord_status", &mut play.discord_status);
-        if sb4_presence::Presence::available() {
-            rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT());
-        } else {
-            rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT());
+        if offers.discord {
+            rows.space(8.0);
+            rows.heading(ui, cx, "Discord");
+            page::switch_row(ui, cx, rows, "Discord status", "discord_status", &mut play.discord_status);
+            if sb4_presence::Presence::available() {
+                rows.note(ui, cx, "Your Discord shows the level you are in, your stars and your lives, while the game runs.", color::FAINT());
+            } else {
+                rows.note(ui, cx, "This build has no Discord application yet, so nothing is shown on Discord.", color::FAINT());
+            }
         }
 
         rows.space(8.0);

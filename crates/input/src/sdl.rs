@@ -568,7 +568,7 @@ struct Shared {
     /// How hard the motors run, 0 (off) to 1, and the name of the gamepad that runs at a level
     /// of its own (the second player's).
     level: f32,
-    second: Option<(String, f32)>,
+    others: Vec<(String, f32)>,
     /// When the input host last took the gamepads.
     taken: Instant,
     /// How many times the thread has given the motors their orders.
@@ -603,7 +603,7 @@ impl Sdl {
     }
 
     fn start(also: Option<std::path::PathBuf>) -> Result<Sdl, String> {
-        let shared = Arc::new(Mutex::new(Shared { pads: Vec::new(), level: 0.0, second: None, taken: Instant::now(), orders: 0, failed: None }));
+        let shared = Arc::new(Mutex::new(Shared { pads: Vec::new(), level: 0.0, others: Vec::new(), taken: Instant::now(), orders: 0, failed: None }));
         let (started, result) = mpsc::channel();
         let theirs = shared.clone();
         std::thread::Builder::new()
@@ -669,12 +669,12 @@ impl Sdl {
         lock(&self.shared).pads.iter_mut().for_each(Gathered::forget);
     }
 
-    /// Runs the motors of these gamepads at `level` (0 is off, 1 the full buzz), but for the
-    /// one `second` names, which runs at the level given with it (the second player's).
-    pub fn rumble(&mut self, level: f32, second: Option<(&str, f32)>) {
+    /// Runs the motors of these gamepads at `level` (0 is off, 1 the full buzz), but for
+    /// those `others` names, which run at the level given with them (another player's).
+    pub fn rumble(&mut self, level: f32, others: &[(String, f32)]) {
         let mut shared = lock(&self.shared);
         shared.level = level.clamp(0.0, 1.0);
-        shared.second = second.map(|(name, level)| (name.to_string(), level.clamp(0.0, 1.0)));
+        shared.others = others.iter().map(|(name, level)| (name.clone(), level.clamp(0.0, 1.0))).collect();
     }
 
     /// Waits (a few milliseconds, at most a twentieth of a second) until the thread has given
@@ -858,7 +858,7 @@ impl Reader {
         }
         let api = &self.api;
         unsafe { (api.update_gamepads)() };
-        let (level, second) = {
+        let (level, others) = {
             let mut shared = lock(shared);
             // While the game reads nothing (a menu open, the window behind another), nothing
             // gathers: a swing or a shake meanwhile is not the first thing it reads afterwards.
@@ -891,13 +891,10 @@ impl Reader {
                 read(api, open, gathered);
             }
             let read = |level: f32| if reading { level } else { 0.0 };
-            (read(shared.level), shared.second.clone().map(|(name, level)| (name, read(level))))
+            (read(shared.level), shared.others.iter().map(|(name, level)| (name.clone(), read(*level))).collect::<Vec<_>>())
         };
         for open in self.open.iter_mut().filter(|open| !open.left_out() && open.motor) {
-            let level = match &second {
-                Some((name, level)) if *name == open.name => *level,
-                _ => level,
-            };
+            let level = others.iter().find(|(name, _)| *name == open.name).map_or(level, |(_, level)| *level);
             // As on an Xbox pad: the Wii Remote's motor is a firm buzz, mostly high.
             let speed = |full: f32| (full * level) as u16;
             let order = (speed(12288.0), speed(49152.0));
@@ -986,7 +983,7 @@ mod tests {
         g.jolt = Some([0.0, 3.0, 0.0]);
         g.pad.set_button(PadButton::South, true);
         let taken = Instant::now() - Duration::from_secs(5);
-        let shared = Arc::new(Mutex::new(Shared { pads: vec![g], level: 0.0, second: None, taken, orders: 0, failed: None }));
+        let shared = Arc::new(Mutex::new(Shared { pads: vec![g], level: 0.0, others: Vec::new(), taken, orders: 0, failed: None }));
         let mut sdl = Sdl { shared: shared.clone() };
         let mut out = Vec::new();
         sdl.peek(&mut out);
@@ -1008,7 +1005,7 @@ mod tests {
         let mut g = gathered();
         (g.turned, g.turns, g.last_turning) = ([0.3, -0.6, 0.0], 3, Some([0.1, 0.0, 0.0]));
         (g.jolt, g.push) = (Some([0.0, 3.0, 0.0]), Some([0.0, 1.0, 0.0]));
-        let shared = Arc::new(Mutex::new(Shared { pads: vec![g], level: 0.0, second: None, taken: Instant::now(), orders: 0, failed: None }));
+        let shared = Arc::new(Mutex::new(Shared { pads: vec![g], level: 0.0, others: Vec::new(), taken: Instant::now(), orders: 0, failed: None }));
         let mut sdl = Sdl { shared: shared.clone() };
         sdl.forget_motion();
         let mut out = Vec::new();
@@ -1033,9 +1030,9 @@ mod tests {
             for pad in &out {
                 println!("read: {:?} {:?} {:?}", pad.name, pad.kind, pad.motion);
             }
-            sdl.rumble(0.5, None);
+            sdl.rumble(0.5, &[]);
         }
-        sdl.rumble(0.0, None);
+        sdl.rumble(0.0, &[]);
         std::thread::sleep(POLL * 4);
     }
 

@@ -87,6 +87,8 @@ crates/host/src/modules.rs
 crates/host/src/os.rs
 crates/host/src/pad.rs
 crates/host/src/port.rs
+crates/host/src/sound.rs
+crates/host/src/text.rs
 crates/hw/Cargo.toml
 crates/hw/src/boot.rs
 crates/hw/src/bus.rs
@@ -291,6 +293,7 @@ crates/xr/src/screen.rs
 games/bully/.cargo/config.toml
 games/bully/Cargo.lock
 games/bully/Cargo.toml
+games/bully/build.rs
 games/bully/game.cfg
 games/bully/src/main.rs
 games/bully/src/words.rs

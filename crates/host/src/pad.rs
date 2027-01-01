@@ -3,14 +3,16 @@
 //! which is linked into each game.
 //!
 //! The first player's remote is on channel 0, with a Nunchuk unless the game says otherwise
-//! ([`PadLibrary::nunchuk`]); a second player's is alone on channel 1 while there is one. The
+//! ([`PadLibrary::nunchuk`]); the other players' are on the next ones, the same way, while there are any
+//! (the Galaxies' second player, who only points, has no Nunchuk). The
 //! library's read of a remote is native here and returns records built from the player's input;
 //! on the first read the game's own connect and extension callbacks are called, as the library
 //! would when a remote connects. The Bluetooth stack underneath sees no remote and stays idle.
 //!
 //! The remote's speaker works too, where the game gives [`PadLibrary::speaker`]: the game's
 //! speaker commands are answered through their callbacks a little later, as the Bluetooth link
-//! would, and its sound is taken just before it is encoded and played on the PC.
+//! would, and its sound is taken just before it is encoded and played on the PC (or, where a game
+//! sends what it did not just encode, decoded from the packet as the remote would).
 //!
 //! What a game gives: [`PadLibrary`] (from `Port::pads`), [`crate::pad_hooks!`] and, for the
 //! speaker, [`crate::speaker_hooks!`], with the hooks they define named in its configuration.
@@ -72,9 +74,6 @@ pub enum Callback {
 /// Where the game keeps its remotes' speaker sound.
 #[derive(Clone, Copy, Debug)]
 pub struct Speaker {
-    /// The WENC encoder's state for channel 0, and how far on each next channel's is.
-    pub encoder0: u32,
-    pub encoder_step: u32,
     /// The speaker volume WPAD loaded from the console's settings (`BT.SPKV`, 0 to 127).
     pub volume: u32,
 }
@@ -93,8 +92,8 @@ fn first_version(record: &[u8; STATUS_SIZE]) -> [u8; STATUS_2006] {
     old
 }
 
-/// The channels that can have a remote: the first player's and the second player's.
-const REMOTES: usize = 2;
+/// The channels that can have a remote: one for each player.
+const REMOTES: usize = sb4_input::PLAYERS;
 /// The speaker's sample rate: what the library's configuration of it (rate value 2000) makes of
 /// the remote's 12 MHz clock.
 const SPEAKER_RATE: u32 = 6000;
@@ -209,20 +208,15 @@ impl PadLibrary {
 
     /// What is plugged into the remote on `chan`.
     fn device(&self, chan: u32) -> u8 {
-        if chan == 0 && self.nunchuk && !self.sideways(chan) { kpad::DEV_NUNCHUK } else { kpad::DEV_CORE }
+        if CLASSIC.get(chan as usize).is_some_and(|c| c.load(Ordering::Acquire)) {
+            return kpad::DEV_CLASSIC;
+        }
+        if self.nunchuk && (chan == 0 || !sb4_settings::profile().co_star) && !self.sideways() { kpad::DEV_NUNCHUK } else { kpad::DEV_CORE }
     }
 
-    /// The remote on `chan` is held sideways, as a wheel.
-    fn sideways(&self, chan: u32) -> bool {
-        chan == 0 && self.wheel && sb4_input::held_sideways()
-    }
-}
-
-impl Speaker {
-    /// Which channel's encoder state `info` is.
-    pub fn channel(&self, info: u32) -> Option<u32> {
-        let offset = info.checked_sub(self.encoder0)?;
-        (offset % self.encoder_step == 0 && offset / self.encoder_step < REMOTES as u32).then_some(offset / self.encoder_step)
+    /// The remotes are held sideways, as a wheel.
+    fn sideways(&self) -> bool {
+        self.wheel && sb4_input::held_sideways()
     }
 }
 
@@ -232,6 +226,23 @@ fn library() -> &'static PadLibrary {
 
 /// Each channel's virtual remote has been announced to the game.
 static CONNECTED: [AtomicBool; REMOTES] = [const { AtomicBool::new(false) }; REMOTES];
+
+/// What is plugged into each channel's remote is a Classic Controller, as last read.
+static CLASSIC: [AtomicBool; REMOTES] = [const { AtomicBool::new(false) }; REMOTES];
+
+/// Takes what is plugged into the remote on `chan` now, and tells the game when it changed, as the
+/// library does.
+fn plug(c: &mut Cpu, chan: u32, classic: bool) {
+    let Some(before) = CLASSIC.get(chan as usize).map(|was| was.swap(classic, Ordering::AcqRel)) else { return };
+    if before == classic || !connected(chan) {
+        return;
+    }
+    let (mem, library) = (c.mem, library());
+    if let Some(extension) = pointer(mem, library.wpad_blocks + 4 * chan).and_then(|block| pointer(mem, block + library.extension_callback)) {
+        call_guest(c, extension, chan, library.device(chan) as u32);
+    }
+    eprintln!("[input] player {}'s Wii Remote has {}", chan + 1, if classic { "a Classic Controller" } else { "no Classic Controller any more" });
+}
 
 /// Whether `chan` has a virtual remote the game knows of.
 fn connected(chan: u32) -> bool {
@@ -285,11 +296,15 @@ fn announce(c: &mut Cpu, chan: u32) {
     if let Some(extension) = extension {
         call_guest(c, extension, chan, device as u32);
     }
-    let with = if device == kpad::DEV_NUNCHUK { " with Nunchuk" } else { "" };
+    let with = match device {
+        kpad::DEV_NUNCHUK => " with Nunchuk",
+        kpad::DEV_CLASSIC => " with Classic Controller",
+        _ => "",
+    };
     let told = if extension.is_some() { "" } else { " (the game set no extension callback)" };
     match chan {
         0 => eprintln!("[input] Wii Remote{with} connected on channel 0{told}"),
-        _ => eprintln!("[input] second player's Wii Remote connected on channel {chan}{told}"),
+        _ => eprintln!("[input] player {}'s Wii Remote{with} connected on channel {chan}{told}", chan + 1),
     }
 }
 
@@ -297,17 +312,12 @@ fn announce(c: &mut Cpu, chan: u32) {
 /// that reads a remote only once its connect callback has run (Rayman Origins), from a hook on
 /// a function of its own that it calls every frame. Other games learn of it at their first read.
 pub fn announce_if_present(c: &mut Cpu, chan: u32) {
-    let present = match chan {
-        0 => true,
-        1 => sb4_input::sample_second().is_some(),
-        _ => false,
-    };
-    if present && !connected(chan) {
+    if !connected(chan) && sb4_input::player_there(chan as usize) {
         announce(c, chan);
     }
 }
 
-/// Tells the game the remote on `chan` is gone (the second player left), as the library does
+/// Tells the game the remote on `chan` is gone (a player left), as the library does
 /// when a remote's link drops, and forgets what was kept for it.
 fn withdraw(c: &mut Cpu, chan: u32) {
     CONNECTED[chan as usize].store(false, Ordering::Release);
@@ -315,13 +325,11 @@ fn withdraw(c: &mut Cpu, chan: u32) {
     *link(chan) = Link::new();
     // Its motor stops with it: the game's later word to stop it goes to the remote that is
     // not there, and the player's pad would shake when it comes back.
-    if chan == 1 {
-        sb4_input::rumble_second(false);
-    }
+    sb4_input::rumble_player(chan as usize, false);
     if let Some(connect) = library().connect(c.mem, chan) {
         call_guest(c, connect, chan, WPAD_ERR_NO_CONTROLLER as i8 as i32 as u32);
     }
-    eprintln!("[input] second player's Wii Remote on channel {chan} is gone");
+    eprintln!("[input] player {}'s Wii Remote on channel {chan} is gone", chan + 1);
 }
 
 /// `KPADReadEx(chan, KPADStatus* records, u32 length, s32* result) -> count`.
@@ -339,8 +347,16 @@ pub fn read(c: &mut Cpu) {
 /// `KPADGetUnifiedWpadStatus` answers with (see [`unified`]).
 static LATEST: Mutex<[Vec<kpad::Status>; REMOTES]> = Mutex::new([const { Vec::new() }; REMOTES]);
 
-/// Size of a `KPADUnifiedWpadStatus`: the largest status of WPAD's (0x40 bytes), then its format.
-const UNIFIED_SIZE: u32 = 0x42;
+/// Where a `KPADUnifiedWpadStatus` has its format, after the largest status of WPAD's: with the
+/// library that knows the MotionPlus, and in the ones before. It is two bytes longer than that.
+const UNIFIED_FORMAT: u32 = 0x40;
+const UNIFIED_FORMAT_OLD: u32 = 0x36;
+
+/// A Classic Controller's stick, as WPAD has it raw: past the deadzone each axis loses (60), 254 is
+/// a full push (what `WPADClampStick` keeps, 801cb5d4 in Mario Kart Wii).
+fn raw_stick(v: f32) -> u16 {
+    if v == 0.0 { 0 } else { (v.signum() * (60.0 + v.abs() * 254.0)).round() as i16 as u16 }
+}
 
 /// Counts of the accelerometers' raw readings in one g: the remote's and the Nunchuk's (those of
 /// the calibration Dolphin gives its remotes: 0x9A and 0xB3 against 0x80, in 10 bits).
@@ -364,13 +380,15 @@ pub fn unified(c: &mut Cpu) {
     let mem = c.mem;
     let latest = LATEST.lock().unwrap_or_else(|e| e.into_inner());
     let records = latest.get(chan as usize).map_or(&[][..], |r| r.as_slice());
+    let format = if library().status_size == STATUS_SIZE { UNIFIED_FORMAT } else { UNIFIED_FORMAT_OLD };
+    let size = format + 2;
     let raw = |g: f32, counts: f32| ((g * counts).round().clamp(-512.0, 511.0) as i16) as u16;
     for i in 0..count {
-        let at = out + i * UNIFIED_SIZE;
-        if !Mem::is_ram(at, UNIFIED_SIZE) {
+        let at = out + i * size;
+        if !Mem::is_ram(at, size) {
             break;
         }
-        mem.write_bytes(at, &[0u8; UNIFIED_SIZE as usize]);
+        mem.write_bytes(at, &[0u8; UNIFIED_FORMAT as usize + 2][..size as usize]);
         let Some(r) = records.get(i as usize).or(records.last()).filter(|_| connected(chan)) else {
             mem.w8(at + 0x29, WPAD_ERR_NO_CONTROLLER as u8);
             continue;
@@ -398,7 +416,14 @@ pub fn unified(c: &mut Cpu) {
             mem.w8(at + 0x30, (r.stick[0] * 127.0).round() as i8 as u8);
             mem.w8(at + 0x31, (r.stick[1] * 127.0).round() as i8 as u8);
         }
-        mem.w8(at + 0x40, r.data_format);
+        if let Some((held, _)) = r.classic {
+            mem.w16(at + 0x2A, held.buttons as u16);
+            for (k, v) in [held.left, held.right].concat().into_iter().enumerate() {
+                mem.w16(at + 0x2C + 2 * k as u32, raw_stick(v));
+            }
+            mem.write_bytes(at + 0x34, &held.triggers.map(|pressed| (pressed * 255.0) as u8));
+        }
+        mem.w8(at + format, r.data_format);
     }
 }
 
@@ -409,12 +434,11 @@ fn read_into(c: &mut Cpu, result: u32) {
     if chan == 0 {
         port().before_pad_read();
     }
-    // The first player's remote is always there; the second player's while there is one.
-    let remote = match chan {
-        0 => Some(sb4_input::sample()),
-        1 => sb4_input::sample_second(),
-        _ => None,
-    };
+    // The first player's remote is always there; another's while there is that player.
+    let remote = sb4_input::sample_player(chan as usize);
+    if let Some(remote) = &remote {
+        plug(c, chan, remote.classic.is_some());
+    }
     match remote {
         Some(_) if !connected(chan) => announce(c, chan),
         None if connected(chan) => withdraw(c, chan),
@@ -455,13 +479,13 @@ fn read_into(c: &mut Cpu, result: u32) {
     let samples = {
         let mut readers = readers();
         // Made anew when the player takes the remote the other way round in the settings.
-        let sideways = library.sideways(chan);
+        let sideways = library.sideways();
         let slot = &mut readers[chan as usize];
         if slot.as_ref().is_some_and(|reader| reader.sideways != sideways) {
             *slot = None;
         }
         let reader = slot.get_or_insert_with(|| {
-            let synth = if library.device(chan) == kpad::DEV_NUNCHUK { Synth::new() } else { Synth::core() };
+            let synth = if library.device(chan) != kpad::DEV_CORE { Synth::new() } else { Synth::core() };
             Reader { synth: synth.swinging(sb4_settings::profile().swing).tilting(port().pads_tilt()).held_sideways(sideways), sideways, last_read: None }
         });
         let now = Instant::now();
@@ -504,6 +528,15 @@ pub fn probe(c: &mut Cpu, original: Original) {
     c.r[3] = ERR_NONE;
 }
 
+/// `WPADGetDataFormat(chan) -> u32`: what a remote with a Classic Controller reports.
+pub fn get_data_format(c: &mut Cpu, original: Original) {
+    if connected(c.r[3]) && library().device(c.r[3]) == kpad::DEV_CLASSIC {
+        c.r[3] = kpad::FORMAT_CLASSIC_ACC_POINTER as u32;
+    } else {
+        original(c);
+    }
+}
+
 /// `WPADGetInfoAsync(chan, WPADInfo* info, callback) -> s32`: a virtual remote answers at once
 /// with a full battery and its pointer on. A real Wii Remote that plays this player answers
 /// with its own battery.
@@ -531,17 +564,13 @@ pub fn get_info_async(c: &mut Cpu, original: Original) {
 }
 
 /// `WPADControlMotor(chan, cmd)`: channel 0's motor is the first player's gamepad's or real
-/// remote's, channel 1's the second player's.
+/// remote's, each other channel's its player's.
 pub fn control_motor(c: &mut Cpu, original: Original) {
     if !connected(c.r[3]) {
         return original(c);
     }
     let on = c.r[4] == 1 && library().motor_enabled.is_none_or(|enabled| c.mem.r32(enabled) != 0);
-    match c.r[3] {
-        0 => sb4_input::rumble(on),
-        1 => sb4_input::rumble_second(on),
-        _ => {}
-    }
+    sb4_input::rumble_player(c.r[3] as usize, on);
 }
 
 // ---- The speaker -------------------------------------------------------------------------------
@@ -579,34 +608,62 @@ pub fn can_send_stream_data(c: &mut Cpu, original: Original) {
     c.r[3] = (streaming && crate::speaker_backlog(chan) < MAX_BACKLOG) as u32;
 }
 
+/// Packets just encoded: where their ADPCM was written, and the samples they were made from.
+/// Every game has its own place for its encoders' state, so a packet is known by its bytes'.
+static ENCODED: Mutex<VecDeque<(u32, [i16; PACKET_SAMPLES])>> = Mutex::new(VecDeque::new());
+/// Kept until sent: a packet for each of the console's four remotes, twice over.
+const ENCODED_KEPT: usize = 8;
+
+fn encoded() -> MutexGuard<'static, VecDeque<(u32, [i16; PACKET_SAMPLES])>> {
+    ENCODED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// `WENCGetEncodeData(info, first, pcm, samples, out)`: the game encodes each 40-sample
 /// packet of its remote sound mix to 4-bit ADPCM just before sending it. The clean samples are
 /// kept for the send that follows; the encoding runs as ever, so the game's own state stays
 /// as it was.
 pub fn encode(c: &mut Cpu, original: Original) {
-    let (info, pcm, count) = (c.r[3], c.r[5], c.r[6]);
-    let chan = library().speaker.and_then(|speaker| speaker.channel(info));
-    if let Some(chan) = chan.filter(|_| count as usize == PACKET_SAMPLES && Mem::is_ram(pcm, 2 * count)) {
+    let (pcm, count, out) = (c.r[5], c.r[6], c.r[7]);
+    let mut encoded = encoded();
+    // What was there is written over, whatever is encoded now.
+    encoded.retain(|(at, _)| *at != out);
+    if count as usize == PACKET_SAMPLES && Mem::is_ram(pcm, 2 * count) {
         let mut samples = [0i16; PACKET_SAMPLES];
         for (i, sample) in samples.iter_mut().enumerate() {
             *sample = c.mem.r16(pcm + 2 * i as u32) as i16;
         }
-        link(chan).packet = Some(samples);
+        encoded.push_back((out, samples));
+        if encoded.len() > ENCODED_KEPT {
+            encoded.pop_front();
+        }
     }
+    drop(encoded);
     original(c);
 }
 
-/// `WPADSendStreamData(chan, data, length) -> s32`: the packet's 20 bytes of ADPCM are not
-/// needed; the samples they were made from went to the host's speakers instead.
+/// `WPADSendStreamData(chan, data, length) -> s32`: a packet of up to 20 bytes of ADPCM. The
+/// samples it was made from are played in its place where they are known; else it is decoded, as
+/// the remote does (a game may keep its sounds encoded, or send a copy).
 pub fn send_stream_data(c: &mut Cpu, original: Original) {
-    let (chan, length) = (c.r[3], c.r[5]);
+    let (chan, data, length) = (c.r[3], c.r[4], c.r[5]);
     if !connected(chan) {
         return original(c);
     }
+    let clean = {
+        let mut encoded = encoded();
+        encoded.iter().position(|(at, _)| *at == data).and_then(|i| encoded.remove(i)).map(|(_, samples)| samples)
+    };
+    let fits = length as usize <= PACKET_SAMPLES / 2 && Mem::is_ram(data, length);
     let packet = {
         let mut link = link(chan);
-        let packet = link.packet.take();
-        packet.filter(|_| link.streaming() && length as usize == PACKET_SAMPLES / 2)
+        (link.streaming() && fits).then(|| {
+            // Decoded in any case: each packet goes on from where the one before left off.
+            let decoded: Vec<i16> = (0..length).flat_map(|i| link.decoder.byte(c.mem.r8(data + i))).collect();
+            match clean {
+                Some(samples) if length as usize == PACKET_SAMPLES / 2 => samples.to_vec(),
+                _ => decoded,
+            }
+        })
     };
     c.r[3] = match packet {
         Some(samples) => {
@@ -617,6 +674,31 @@ pub fn send_stream_data(c: &mut Cpu, original: Original) {
         }
         None => ERR_NOT_SENT,
     };
+}
+
+/// The remote's decoder of its speaker's sound: Yamaha's 4-bit ADPCM, two samples a byte, the
+/// high half first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Adpcm {
+    sample: i32,
+    step: i32,
+}
+
+impl Adpcm {
+    const START: Adpcm = Adpcm { sample: 0, step: 127 };
+
+    fn byte(&mut self, byte: u8) -> [i16; 2] {
+        [self.half(byte >> 4), self.half(byte & 15)]
+    }
+
+    fn half(&mut self, code: u8) -> i16 {
+        const STEP_BY: [i32; 8] = [230, 230, 230, 230, 307, 409, 512, 614];
+        let size = i32::from(code & 7);
+        let change = self.step * (2 * size + 1) / 8;
+        self.sample = (self.sample + if code & 8 != 0 { -change } else { change }).clamp(-0x8000, 0x7FFF);
+        self.step = ((self.step * STEP_BY[size as usize]) >> 8).clamp(127, 24_576);
+        self.sample as i16
+    }
 }
 
 /// What a `WPADControlSpeaker` command asks of the remote's speaker.
@@ -663,15 +745,15 @@ struct Link {
     playing: bool,
     muted: bool,
     commands: VecDeque<Command>,
-    /// The samples of the packet being encoded, taken from the game just before.
-    packet: Option<[i16; PACKET_SAMPLES]>,
+    /// Where the sound has got to, for the packet that comes next.
+    decoder: Adpcm,
 }
 
-static LINKS: [Mutex<Link>; REMOTES] = [Mutex::new(Link::new()), Mutex::new(Link::new())];
+static LINKS: [Mutex<Link>; REMOTES] = [const { Mutex::new(Link::new()) }; REMOTES];
 
 impl Link {
     const fn new() -> Link {
-        Link { enabled: false, playing: false, muted: false, commands: VecDeque::new(), packet: None }
+        Link { enabled: false, playing: false, muted: false, commands: VecDeque::new(), decoder: Adpcm::START }
     }
 
     /// Takes a command. Switching off a speaker that is off is answered at once (the returned
@@ -695,7 +777,10 @@ impl Link {
             let mut silenced = false;
             match command.order {
                 Some(Order::Enable) => (self.enabled, self.playing, self.muted) = (true, false, false),
-                Some(Order::Play) => self.playing = self.enabled,
+                Some(Order::Play) => {
+                    self.playing = self.enabled;
+                    self.decoder = Adpcm::START;
+                }
                 Some(Order::Unmute) => self.muted = false,
                 Some(Order::Mute) => (self.muted, silenced) = (true, true),
                 Some(Order::Disable) => {
@@ -759,14 +844,22 @@ mod tests {
     }
 
     #[test]
-    fn each_channel_has_its_own_encoder() {
-        let speaker = Speaker { encoder0: 0x8072_b72a, encoder_step: 64, volume: 0 };
-        assert_eq!(speaker.channel(0x8072_b72a), Some(0));
-        assert_eq!(speaker.channel(0x8072_b76a), Some(1));
-        for info in [0x8072_b728, 0x8072_b72b, 0x8072_b7aa, 0, 0x8000_0000] {
-            assert_eq!(speaker.channel(info), None, "{info:#010x}");
-        }
-        // Only the two players' channels can have a virtual remote.
+    fn a_packet_is_decoded_as_the_remote_does() {
+        // The first sample goes up by an eighth of the step for each odd part, the step follows.
+        let mut decoder = Adpcm::START;
+        assert_eq!(decoder.byte(0x70), [238, 276]);
+        assert_eq!(decoder, Adpcm { sample: 276, step: 273 });
+        // The high bit is the sign, and silence goes back and forth around nothing.
+        let mut decoder = Adpcm::START;
+        assert_eq!(decoder.byte(0x08), [15, 0]);
+        // As far as it goes, no further.
+        let mut decoder = Adpcm::START;
+        let last = (0..40).flat_map(|_| decoder.byte(0x77)).last();
+        assert_eq!((last, decoder.step), (Some(i16::MAX), 24_576));
+    }
+
+    #[test]
+    fn no_channel_has_a_remote_before_the_game_reads_it() {
         assert!(!connected(0) && !connected(1) && !connected(2) && !connected(u32::MAX));
     }
 

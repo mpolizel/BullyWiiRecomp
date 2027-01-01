@@ -33,8 +33,8 @@ use crate::oneshot::{MAX_VOICES, OneShot, OneShots};
 use crate::resample::{Frame, GameFrame, Resampler};
 use crate::speaker::Speaker;
 
-/// The Wii Remotes whose speakers are played: the first player's and the second player's.
-pub const REMOTES: usize = 2;
+/// The Wii Remotes whose speakers are played: every player's.
+pub const REMOTES: usize = 4;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};

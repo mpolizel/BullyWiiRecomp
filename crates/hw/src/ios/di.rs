@@ -77,7 +77,10 @@ pub struct DiscDrive {
 /// How fast the drive reads, in MB a second of guest time: the console's reads 128 KiB in some
 /// 20 ms, and a read answered at once is not what every game expects. Bully's loader asks for a
 /// piece again while its last read has not had the time to arrive; answered at once, it asked for
-/// the principal's office scene's animations again and again and never showed the scene.
+/// the principal's office scene's animations again and again and never showed the scene. Donkey
+/// Kong Country Returns's music asks for its next piece as each one arrives and keeps the request
+/// a moment after making it (8046b840): one answered before that is freed twice, and the game
+/// crashes seconds later.
 const DISC_SPEED: f64 = 6.0;
 
 /// The drive's speed; `SB4_DISC_SPEED=<MB a second>` sets another, 0 answers every read at once.

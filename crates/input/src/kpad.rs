@@ -43,11 +43,44 @@ pub mod bits {
 /// A remote with nothing plugged in.
 pub const DEV_CORE: u8 = 0;
 pub const DEV_NUNCHUK: u8 = 1;
+pub const DEV_CLASSIC: u8 = 2;
 pub const DEV_NONE: u8 = 253;
+/// Data format of a remote with a Classic Controller reporting buttons, acceleration and pointer.
+pub const FORMAT_CLASSIC_ACC_POINTER: u8 = 8;
 /// Data format of a remote with a Nunchuk reporting buttons, acceleration and pointer.
 pub const FORMAT_NUNCHUK_ACC_POINTER: u8 = 5;
 /// The format of a remote alone: buttons, acceleration and pointer.
 pub const FORMAT_CORE_ACC_POINTER: u8 = 2;
+
+/// The Classic Controller's buttons, as its part of a record has them.
+pub mod classic {
+    pub const UP: u32 = 0x0001;
+    pub const LEFT: u32 = 0x0002;
+    pub const ZR: u32 = 0x0004;
+    pub const X: u32 = 0x0008;
+    pub const A: u32 = 0x0010;
+    pub const Y: u32 = 0x0020;
+    pub const B: u32 = 0x0040;
+    pub const ZL: u32 = 0x0080;
+    pub const R: u32 = 0x0200;
+    pub const PLUS: u32 = 0x0400;
+    pub const MINUS: u32 = 0x1000;
+    pub const L: u32 = 0x2000;
+    pub const DOWN: u32 = 0x4000;
+    pub const RIGHT: u32 = 0x8000;
+}
+
+/// A Classic Controller plugged into the remote, as it is held.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Classic {
+    /// Held buttons ([`classic`]).
+    pub buttons: u32,
+    /// The sticks, x right and y up.
+    pub left: [f32; 2],
+    pub right: [f32; 2],
+    /// How far L and R are pressed, 0 to 1.
+    pub triggers: [f32; 2],
+}
 
 /// The remote at rest, held level and pointed at the screen: gravity along -y, in g.
 const REST: [f32; 3] = [0.0, -1.0, 0.0];
@@ -178,6 +211,9 @@ pub struct Status {
     pub nunchuk_acc: [f32; 3],
     pub nunchuk_acc_value: f32,
     pub nunchuk_acc_speed: f32,
+    /// The Classic Controller, where one is plugged in, with the buttons just pressed and just
+    /// let go.
+    pub classic: Option<(Classic, [u32; 2])>,
     /// Which sample of a shake asked for by a key or a button this is, from 1 (0: none). Not
     /// in the console's record: WPAD's raw reports carry the whole swing (see the host's
     /// `KPADGetUnifiedWpadStatus`), where KPAD's carries only the pose above.
@@ -215,6 +251,14 @@ impl Status {
         for (at, values) in floats {
             for (i, v) in values.iter().enumerate() {
                 put(at + 4 * i, v.to_bits());
+            }
+        }
+        // (In the Nunchuk's place.)
+        if let Some((held, [trig, release])) = &self.classic {
+            let [l, r] = held.triggers;
+            let floats = [held.left, held.right, [l, r]].concat();
+            for (i, word) in [held.buttons, *trig, *release].into_iter().chain(floats.into_iter().map(f32::to_bits)).enumerate() {
+                b[0x60 + 4 * i..0x64 + 4 * i].copy_from_slice(&word.to_be_bytes());
             }
         }
         b[0x5C] = self.dev_type;
@@ -309,6 +353,7 @@ fn vertical(acc: [f32; 3]) -> [f32; 2] {
 #[derive(Clone, Debug)]
 pub struct Synth {
     prev_hold: u32,
+    prev_classic: u32,
     /// Samples owed for elapsed time (can dip below zero after a read that had to return one
     /// sample early).
     owed: f64,
@@ -353,6 +398,7 @@ impl Synth {
     pub fn new() -> Self {
         Self {
             prev_hold: 0,
+            prev_classic: 0,
             owed: 0.0,
             pos: None,
             pointing: false,
@@ -403,7 +449,7 @@ impl Synth {
         if max == 0 {
             return Vec::new();
         }
-        let turned = (self.sideways && remote.real.is_none()).then(|| sideways(remote));
+        let turned = (self.sideways && remote.real.is_none() && remote.classic.is_none()).then(|| sideways(remote));
         let (remote, wheel) = match &turned {
             Some((turned, wheel)) => (turned, Some(*wheel)),
             None => (remote, None),
@@ -417,6 +463,11 @@ impl Synth {
         let trig = hold & !self.prev_hold;
         let release = self.prev_hold & !hold;
         self.prev_hold = hold;
+        let classic = remote.classic.map(|held| {
+            let before = std::mem::replace(&mut self.prev_classic, held.buttons);
+            (held, [held.buttons & !before, before & !held.buttons])
+        });
+        let nunchuk = self.nunchuk && classic.is_none();
         let hold = if repeat.step(hold, trig, release, n) { hold | bits::REPEAT } else { hold };
 
         // Glide from the last position only while pointing continues; a pointer coming back on
@@ -521,14 +572,15 @@ impl Synth {
                 dist_vec: 0.0,
                 dist_speed: 0.0,
                 acc_vertical: vertical(acc),
-                dev_type: if self.nunchuk { DEV_NUNCHUK } else { DEV_CORE },
+                dev_type: if classic.is_some() { DEV_CLASSIC } else if nunchuk { DEV_NUNCHUK } else { DEV_CORE },
                 wpad_err: 0,
                 dpd_valid_fg: valid,
-                data_format: if self.nunchuk { FORMAT_NUNCHUK_ACC_POINTER } else { FORMAT_CORE_ACC_POINTER },
-                stick: if self.nunchuk { remote.stick } else { [0.0; 2] },
-                nunchuk_acc: if self.nunchuk { nunchuk_acc } else { [0.0; 3] },
-                nunchuk_acc_value: if self.nunchuk { length(&nunchuk_acc) } else { 0.0 },
-                nunchuk_acc_speed: if self.nunchuk { nunchuk_acc_speed } else { 0.0 },
+                data_format: if classic.is_some() { FORMAT_CLASSIC_ACC_POINTER } else if nunchuk { FORMAT_NUNCHUK_ACC_POINTER } else { FORMAT_CORE_ACC_POINTER },
+                stick: if nunchuk { remote.stick } else { [0.0; 2] },
+                nunchuk_acc: if nunchuk { nunchuk_acc } else { [0.0; 3] },
+                nunchuk_acc_value: if nunchuk { length(&nunchuk_acc) } else { 0.0 },
+                nunchuk_acc_speed: if nunchuk { nunchuk_acc_speed } else { 0.0 },
+                classic,
                 shaking,
             });
         }
@@ -679,6 +731,23 @@ fn pushed(n: u32, after_both: bool, stick: [f32; 2]) -> [f32; 3] {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_classic_controller_is_in_the_nunchuks_place() {
+        let mut synth = Synth::new();
+        let held = Classic { buttons: classic::A | classic::R, left: [1.0, 0.0], right: [0.0, -1.0], triggers: [0.0, 1.0] };
+        let remote = Remote { classic: Some(held), ..Remote::default() };
+        let first = synth.read(&remote, 0.0, 1, &mut Repeat::default())[0];
+        let b = first.to_bytes();
+        let word = |at: usize| u32::from_be_bytes(b[at..at + 4].try_into().unwrap());
+        assert_eq!((b[0x5C], b[0x5F], word(0)), (DEV_CLASSIC, FORMAT_CLASSIC_ACC_POINTER, 0));
+        assert_eq!([word(0x60), word(0x64), word(0x68)], [0x210, 0x210, 0]);
+        assert_eq!([word(0x6C), word(0x78), word(0x80)].map(f32::from_bits), [1.0, -1.0, 1.0]);
+        // Held on, then taken out: the Nunchuk again.
+        let next = synth.read(&Remote { classic: Some(Classic::default()), ..remote }, 0.0, 1, &mut Repeat::default())[0];
+        assert_eq!(next.classic.unwrap().1, [0, 0x210]);
+        assert_eq!(synth.read(&Remote::default(), 0.0, 1, &mut Repeat::default())[0].dev_type, DEV_NUNCHUK);
+    }
+
     const FRAME: f64 = 1.0 / 60.0;
     /// The game's setting: about 0.42 s to the first repeat, then every 0.085 s.
     fn game_repeat() -> Repeat {
@@ -691,7 +760,7 @@ mod tests {
 
     #[test]
     fn a_remote_alone_says_so_and_carries_no_stick() {
-        let remote = Remote { buttons: button::A, stick: [0.5, 0.5], pointer: Some([0.1, 0.2]), shake: false, nunchuk_shake: false, lean: None, real: None };
+        let remote = Remote { buttons: button::A, stick: [0.5, 0.5], pointer: Some([0.1, 0.2]), shake: false, nunchuk_shake: false, lean: None, real: None, classic: None };
         let mut repeat = game_repeat();
         let alone = Synth::core().read(&remote, FRAME, 16, &mut repeat);
         let r = alone[0];

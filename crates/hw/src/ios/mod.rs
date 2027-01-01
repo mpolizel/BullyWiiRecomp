@@ -122,7 +122,7 @@ impl Ios {
         let device: Box<dyn Device> = match path {
             "/dev/stm/immediate" => Box::new(stm::Immediate),
             "/dev/stm/eventhook" => Box::new(stm::EventHook),
-            "/dev/fs" => Box::new(fs::FileSystem { root: env.nand.clone(), group_id: env.group_id }),
+            "/dev/fs" => Box::new(fs::FileSystem { root: env.nand.clone(), group_id: env.group_id, backups: env.save_backups.clone() }),
             "/dev/es" => Box::new(es::TitleServices { title: env.title.clone() }),
             "/dev/di" => match di::DiscDrive::new(&env.disc, env.title.clone()) {
                 Ok(drive) => Box::new(drive),

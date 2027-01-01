@@ -24,7 +24,7 @@ pub use bindings::{
 };
 
 pub use region::{DiscLanguage, Region, unknown_version};
-pub use profile::{Profile, Swing, profile, set_profile};
+pub use profile::{ClassicButton, Profile, Swing, profile, set_profile};
 pub use play::{Bound, FAST_FORWARD_SPEEDS, FROM_LAUNCHER, InBackground, LAUNCHER_PIPE, Language, PlaySettings, RESTART_EXIT_CODE, TextSpeed, restart_event_name, set_system_tag};
 
 use serde::{Deserialize, Serialize};
@@ -55,9 +55,9 @@ pub const SETTINGS_FILE_NAME: &str = "settings.toml";
 
 /// Current value of [`Settings::version`]. Version 2 brought alternate bindings, new default
 /// layouts, the automatic pointer and the button prompt setting; version 3 HDR's automatic max
-/// brightness, version 4 its automatic midpoint, version 5 the automatic game language (see
-/// [`Settings::from_toml`]).
-pub const SCHEMA_VERSION: u32 = 5;
+/// brightness, version 4 its automatic midpoint, version 5 the automatic game language, version 6 a
+/// music volume that every game heeds (see [`Settings::from_toml`]).
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Native output of the game: 16:9 anamorphic.
 pub const NATIVE_ASPECT: f32 = 16.0 / 9.0;
@@ -314,6 +314,9 @@ impl Settings {
         }
         if settings.version < 5 {
             settings.play.from_version_4();
+        }
+        if settings.version < 6 {
+            settings.audio.leave_version_5();
         }
         settings.sanitize();
         Ok(settings)
@@ -1561,11 +1564,35 @@ pub struct AudioSettings {
     pub speakers: Speakers,
 }
 
+/// The music volume Super Mario Galaxy 2 starts with here.
+const LAUNCHER_MUSIC_VOLUME: f32 = 0.8;
+
+static MUSIC_AS_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The game that runs starts with its music as loud as it was made. Before the settings are read.
+pub fn set_music_as_made(as_made: bool) {
+    MUSIC_AS_MADE.store(as_made, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn music_as_made() -> bool {
+    MUSIC_AS_MADE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl AudioSettings {
+    /// A file from when only Galaxy 2 heeded the music volume: in another game it said 80% and
+    /// the music played in full, as it goes on doing.
+    fn leave_version_5(&mut self) {
+        if music_as_made() {
+            self.music_volume = 1.0;
+        }
+    }
+}
+
 impl Default for AudioSettings {
     fn default() -> Self {
         Self {
             master_volume: 1.0,
-            music_volume: 0.8,
+            music_volume: if music_as_made() { 1.0 } else { LAUNCHER_MUSIC_VOLUME },
             effects_volume: 1.0,
             output_device: String::new(),
             speakers: Speakers::Stereo,
@@ -1866,6 +1893,9 @@ pub struct InputSettings {
     /// In a game that can be played so (Mario Kart Wii), the Wii Remote is held sideways as a
     /// wheel, with no Nunchuk: the stick turns it, A is 2, B is 1 and the triggers are B.
     pub held_sideways: bool,
+    /// In a game that takes one (Mario Kart Wii, Rayman Origins), a gamepad is a Classic Controller
+    /// plugged into the Wii Remote, button for button.
+    pub classic_controller: bool,
     /// The gamepad shakes when the game runs the Wii Remote's motor.
     pub rumble: bool,
     /// How hard it shakes, 0.1 to 1.0.
@@ -1873,6 +1903,12 @@ pub struct InputSettings {
     /// What plays the second player (the Co-Star Luma), if anything. (Before the bindings: in
     /// the file a plain value comes before the tables.)
     pub co_star: CoStar,
+    /// How many play, in a game several can play: each has a gamepad or a real Wii Remote of
+    /// their own, in the order they come. With 1, every gamepad is the first player's.
+    pub players: u8,
+    /// The first player has the keyboard and mouse alone, and the gamepads and Wii Remotes go
+    /// to the others. Only with two players or more.
+    pub first_on_keyboard: bool,
     /// A real Wii Remote paired with the computer is read and played as on the console: its
     /// buttons, its pointer by a sensor bar's lights, its own shakes and tilts, its Nunchuk and
     /// its motor. On from the start, so that a remote that is paired plays at once; but on macOS,
@@ -1921,9 +1957,12 @@ impl Default for InputSettings {
             motion_shake: true,
             motion_tilt: true,
             held_sideways: false,
+            classic_controller: false,
             rumble: true,
             rumble_strength: 1.0,
             co_star: CoStar::Off,
+            players: 1,
+            first_on_keyboard: false,
             wii_remote: !cfg!(target_os = "macos"),
             wii_remote_sensitivity: 1.0,
             sensor_bar: SensorBar::Below,
@@ -1956,6 +1995,7 @@ impl InputSettings {
         self.rumble_strength = fix(self.rumble_strength, 0.1, 1.0, 1.0);
         self.motion_speed = fix(self.motion_speed, 0.25, 4.0, 1.0);
         self.wii_remote_sensitivity = fix(self.wii_remote_sensitivity, 0.5, 2.0, 1.0);
+        self.players = self.players.clamp(1, 4);
         self.keep_fast_forward_apart();
     }
 
@@ -3486,7 +3526,7 @@ mod tests {
         // Written back, it is a file of this version that reads the same.
         let again = Settings::from_toml(&s.to_toml().unwrap()).unwrap();
         assert_eq!(again, s);
-        assert!(s.to_toml().unwrap().contains("version = 5"));
+        assert!(s.to_toml().unwrap().contains("version = 6"));
     }
 
     #[test]

@@ -2206,7 +2206,8 @@ mod tests {
     #[test]
     fn a_save_with_hostile_numbers_in_it_is_refused_or_read_and_never_stops_the_launcher() {
         let good = other();
-        let started = std::time::Instant::now();
+        // The longest of the readings, not all of them together: that is the speed of the machine.
+        let mut longest = std::time::Duration::ZERO;
         for at in (0..SAVE_SIZE - 4).step_by(6) {
             for value in [0xFFFF_FFFFu32, 0x8000_0000, 0x7FFF_FFFF, 0x0000_FFFF, 0x0100_0000, 0] {
                 let mut bad = good.clone();
@@ -2214,10 +2215,12 @@ mod tests {
                 // The check number is made right again, so that what is read is the layout.
                 let sum = checksum(&bad);
                 bad[..4].copy_from_slice(&sum.to_be_bytes());
+                let started = std::time::Instant::now();
                 let _ = parse(&bad);
+                longest = longest.max(started.elapsed());
             }
         }
-        assert!(started.elapsed() < std::time::Duration::from_secs(20), "took {:?}", started.elapsed());
+        assert!(longest < std::time::Duration::from_secs(5), "one reading took {longest:?}");
         // An archive that claims files of every size and a count of them far past the end.
         let key = wiisave::tests::test_key();
         let archive = wiisave::tests::build(&key, b"SB4E", &picture(), &[("GameData.bin", &good)]);
